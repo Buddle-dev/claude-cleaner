@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AutoCleanup 다운로드</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f6f5,#101413);--card:light-dark(#ffffff,#181d1c);--ink:light-dark(#14201d,#e8efec);
+  --mute:light-dark(#5b6b66,#9aaba5);--line:light-dark(#dde4e1,#2a3331);--brand:#0d7a5f;--brand-ink:#ffffff;
+  --warn-bg:light-dark(#fff4e5,#2b2113);--warn-ink:light-dark(#7a4b00,#f3c77b);--code:light-dark(#eef2f0,#222927)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans KR",system-ui,-apple-system,"Malgun Gothic",sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:clamp(24px,5vw,56px) max(5vw,16px)}
+header h1{font-size:clamp(30px,6vw,44px);line-height:1.1;margin:0 0 8px;font-weight:800;letter-spacing:-.01em}
+header p{margin:0;color:var(--mute)}
+.dl{margin:28px 0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+.dl .meta{flex:1 1 260px}
+.dl .name{font-weight:700;font-size:18px}
+.dl .sub{color:var(--mute);font-size:14px}
+.btn{display:inline-flex;align-items:center;gap:10px;background:var(--brand);color:var(--brand-ink);text-decoration:none;font-weight:700;font-size:17px;padding:14px 24px;border-radius:12px;min-height:48px}
+.btn:hover{filter:brightness(1.08)}.btn:focus-visible{outline:3px solid #7fd6bb;outline-offset:2px}
+.warn{background:var(--warn-bg);color:var(--warn-ink);border-radius:12px;padding:16px 18px;margin:0 0 32px}
+.warn strong{display:block;margin-bottom:4px}
+h2{font-size:22px;margin:36px 0 12px}
+ol{padding-left:1.3em;margin:0}ol li{margin:0 0 12px}
+code{background:var(--code);padding:2px 6px;border-radius:6px;font-size:14px;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-size:15px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{width:30%;font-weight:700}tr:last-child td,tr:last-child th{border-bottom:0}
+.hash{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:var(--mute);overflow-wrap:anywhere}
+footer{margin-top:40px;color:var(--mute);font-size:13px}
+@media(max-width:600px){th{width:auto;display:block;border-bottom:0;padding-bottom:0}td{display:block}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>AutoCleanup</h1>
+    <p>교육장 PC를 다음 교육생이 쓰기 전 상태로 자동 정리하는 도구입니다.</p>
+  </header>
+
+  <div class="dl">
+    <div class="meta">
+      <div class="name" id="fname">AutoCleanup.bat</div>
+      <div class="sub" id="auto">잠시 후 다운로드가 자동으로 시작됩니다. 시작되지 않으면 버튼을 누르세요.</div>
+    </div>
+    <a class="btn" id="dl" href="AutoCleanup.bat" download="AutoCleanup.bat">⬇ 다운로드</a>
+  </div>
+
+  <div class="warn">
+    <strong>교육장 관리자 전용</strong>
+    실행하면 확인 없이 열린 프로그램을 종료하고 파일을 삭제합니다. 저장하지 않은 작업과 삭제된 파일은 되돌릴 수 없습니다. 개인 PC에서는 실행하지 마세요.
+  </div>
+
+
+
+
+
+</div>
+<script>
+{
+  /* 이 페이지를 열면 자동으로 다운로드 시작. 파일 이름을 바꾸면 아래 FILE 만 고치면 됩니다 (예: 'AutoCleanup.zip') */
+  const FILE = 'AutoCleanup.bat';
+  const a = document.getElementById('dl');
+  a.href = FILE; a.setAttribute('download', FILE);
+  document.getElementById('fname').textContent = FILE;
+  setTimeout(() => { try { a.click(); } catch (e) {} }, 800);
+}
+</script>
+</body>
+</html>
