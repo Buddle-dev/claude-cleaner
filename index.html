@@ -5,72 +5,505 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>CLEAN 803호</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem('clean803-theme');
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const theme = saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light');
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  } catch (e) {}
+})();
+</script>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/roboto@5.3.0/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
-:root{color-scheme:light dark;
-  --bg:light-dark(#f4f6f5,#101413);--card:light-dark(#ffffff,#181d1c);--ink:light-dark(#14201d,#e8efec);
-  --mute:light-dark(#5b6b66,#9aaba5);--line:light-dark(#dde4e1,#2a3331);--brand:#0d7a5f;--brand-ink:#ffffff;
-  --warn-bg:light-dark(#fff4e5,#2b2113);--warn-ink:light-dark(#7a4b00,#f3c77b);--code:light-dark(#eef2f0,#222927)}
-*{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans KR",system-ui,-apple-system,"Malgun Gothic",sans-serif}
-.wrap{max-width:760px;margin:0 auto;padding:clamp(24px,5vw,56px) max(5vw,16px)}
-header h1{font-size:clamp(30px,6vw,44px);line-height:1.1;margin:0 0 8px;font-weight:800;letter-spacing:-.01em}
-header p{margin:0;color:var(--mute)}
-.dl{margin:28px 0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;display:flex;gap:20px;align-items:center;flex-wrap:wrap}
-.dl .meta{flex:1 1 260px}
-.dl .name{font-weight:700;font-size:18px}
-.dl .sub{color:var(--mute);font-size:14px}
-.btn{display:inline-flex;align-items:center;gap:10px;background:var(--brand);color:var(--brand-ink);text-decoration:none;font-weight:700;font-size:17px;padding:14px 24px;border-radius:12px;min-height:48px}
-.btn:hover{filter:brightness(1.08)}.btn:focus-visible{outline:3px solid #7fd6bb;outline-offset:2px}
-.warn{background:var(--warn-bg);color:var(--warn-ink);border-radius:12px;padding:16px 18px;margin:0 0 32px}
-.warn strong{display:block;margin-bottom:4px}
-h2{font-size:22px;margin:36px 0 12px}
-ol{padding-left:1.3em;margin:0}ol li{margin:0 0 12px}
-code{background:var(--code);padding:2px 6px;border-radius:6px;font-size:14px;overflow-wrap:anywhere}
-table{width:100%;border-collapse:collapse;font-size:15px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
-th{width:30%;font-weight:700}tr:last-child td,tr:last-child th{border-bottom:0}
-.hash{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:var(--mute);overflow-wrap:anywhere}
-footer{margin-top:40px;color:var(--mute);font-size:13px}
-@media(max-width:600px){th{width:auto;display:block;border-bottom:0;padding-bottom:0}td{display:block}}
+:root {
+  /* Core color roles */
+  --primary: #0381fe;
+  --primary-dark: #0072de;
+  --dark-primary-dark: #3e91ff;
+  --control-activated: #3e91ff;
+  --white: #fafafa;
+  --black: #000000;
+  --dark-black: #080808;
+
+  /* Light theme surfaces & ink */
+  --bg: #f2f2f2;
+  --card: var(--white);
+  --ink: var(--black);
+  --ink-muted: #595959;
+  --accent: var(--primary-dark);
+  --accent-ink: #ffffff;
+  --surface-muted: #e6e6e8;
+  --warn-bg: #fdf2f2;
+  --warn-title: #b42318;
+  --warn-ink: #5c1914;
+  --warn-badge: #fde2e1;
+  --track-bg: #d4d4d8;
+
+  /* Geometry & motion */
+  --radius-l: 26px;
+  --radius-m: 20px;
+  --radius-s: 12px;
+  --radius-button: 18px;
+  --margin-side: max(24px, 4vw);
+  --ease: cubic-bezier(0.22, 0.25, 0, 1);
+
+  /* Published 9-step typographic scale */
+  --fs-extend-title: 2.5rem;
+  --fs-dialog-title: 1.25rem;
+  --fs-title: 1.1875rem;
+  --fs-main-list: 1.125rem;
+  --fs-text-button: 1.0625rem;
+  --fs-body: 1rem;
+  --fs-button: 0.9375rem;
+  --fs-sub-header: 0.875rem;
+  --fs-sub-list: 0.8125rem;
+
+  --font-sans: "Roboto Variable", Roboto, "Pretendard Variable", Pretendard, system-ui, -apple-system, "Malgun Gothic", sans-serif;
+}
+
+html[data-theme="dark"] {
+  --bg: var(--dark-black);
+  --card: #171719;
+  --ink: var(--white);
+  --ink-muted: #a3a3a8;
+  --accent: var(--dark-primary-dark);
+  --accent-ink: var(--dark-black);
+  --surface-muted: #26262a;
+  --warn-bg: #261414;
+  --warn-title: #ff7a70;
+  --warn-ink: #f5d5d3;
+  --warn-badge: #3b1c1b;
+  --track-bg: #3a3a40;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) {
+    --bg: var(--dark-black);
+    --card: #171719;
+    --ink: var(--white);
+    --ink-muted: #a3a3a8;
+    --accent: var(--dark-primary-dark);
+    --accent-ink: var(--dark-black);
+    --surface-muted: #26262a;
+    --warn-bg: #261414;
+    --warn-title: #ff7a70;
+    --warn-ink: #f5d5d3;
+    --warn-badge: #3b1c1b;
+    --track-bg: #3a3a40;
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  transition: background-color 240ms var(--ease), color 240ms var(--ease);
+}
+
+:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.page {
+  max-width: 608px;
+  margin: 0 auto;
+  padding: 20px var(--margin-side) 64px;
+}
+
+/* Minimal non-sticky top utility corner */
+.utility-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  padding: 4px;
+  border-radius: var(--radius-button);
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: var(--fs-sub-header);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 180ms var(--ease);
+}
+
+.switch:hover {
+  color: var(--ink);
+}
+
+.switch-track {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 9999px;
+  background-color: var(--track-bg);
+  transition: background-color 220ms var(--ease);
+  flex-shrink: 0;
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  transition: transform 220ms var(--ease);
+}
+
+.switch[aria-checked="true"] .switch-track {
+  background-color: var(--control-activated);
+}
+
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(18px);
+}
+
+/* Upper viewing area: centered, wide vertical margins, non-interactive */
+.viewing-area {
+  text-align: center;
+  padding: clamp(28px, 6vh, 56px) 8px clamp(32px, 5vh, 48px);
+}
+
+.viewing-area h1 {
+  margin: 0 0 12px;
+  font-size: var(--fs-extend-title);
+  font-weight: 300;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.viewing-area p {
+  margin: 0 auto;
+  font-size: var(--fs-body);
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+/* Lower interaction area: clean single-column stack */
+.interaction {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.focus-block {
+  background-color: var(--card);
+  border-radius: var(--radius-l);
+  padding: 24px;
+  transition: background-color 240ms var(--ease);
+}
+
+.dl-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.app-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-m);
+  background-color: var(--primary);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dl-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dl-name {
+  font-size: var(--fs-main-list);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.dl-status {
+  margin: 0;
+  font-size: var(--fs-sub-list);
+  font-weight: 400;
+  color: var(--ink-muted);
+  opacity: 1;
+  transition: opacity 200ms var(--ease);
+}
+
+.dl-status.is-fading {
+  opacity: 0;
+}
+
+.progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: var(--surface-muted);
+  overflow: hidden;
+  margin-bottom: 20px;
+}
+
+.progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 9999px;
+  background-color: var(--primary);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 20px;
+  border: 0;
+  border-radius: var(--radius-button);
+  font-family: inherit;
+  font-size: var(--fs-button);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: filter 180ms var(--ease), transform 140ms var(--ease);
+}
+
+.btn:active {
+  transform: scale(0.985);
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn-primary:hover {
+  filter: brightness(0.94);
+}
+
+/* Caution Focus Block */
+.caution-block {
+  background-color: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+.caution-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.caution-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-s);
+  background-color: var(--warn-badge);
+  color: var(--warn-title);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.caution-title {
+  margin: 0;
+  font-size: var(--fs-sub-header);
+  font-weight: 500;
+  color: var(--warn-title);
+}
+
+.caution-body {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 100ms !important;
+  }
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
+<div class="page">
+  <div class="utility-bar">
+    <button type="button" class="switch" id="theme-toggle" role="switch" aria-checked="false" aria-label="다크 모드 전환">
+      <span>다크 모드</span>
+      <span class="switch-track" aria-hidden="true">
+        <span class="switch-thumb"></span>
+      </span>
+    </button>
+  </div>
+
+  <header class="viewing-area">
     <h1>CLEAN 803호</h1>
     <p>교육장 PC를 다음 교육생이 쓰기 전 상태로 자동 정리하는 도구입니다.</p>
   </header>
 
-  <div class="dl">
-    <div class="meta">
-      <div class="name" id="fname">AutoCleanup.bat</div>
-      <div class="sub" id="auto">잠시 후 다운로드가 자동으로 시작됩니다. 시작되지 않으면 버튼을 누르세요.</div>
-    </div>
-    <a class="btn" id="dl" href="AutoCleanup.bat" download="AutoCleanup.bat">⬇ 다운로드</a>
-  </div>
+  <main class="interaction">
+    <section class="focus-block" aria-label="파일 다운로드">
+      <div class="dl-header">
+        <div class="app-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="miter" aria-hidden="true">
+            <path d="M12 4v11"></path>
+            <path d="M7.5 11.5L12 16l4.5-4.5"></path>
+            <path d="M5 20h14"></path>
+          </svg>
+        </div>
+        <div class="dl-meta">
+          <div class="dl-name" id="fname">AutoCleanup.bat</div>
+          <p class="dl-status" id="auto" aria-live="polite">잠시 후 다운로드가 자동으로 시작됩니다. 시작되지 않으면 다운로드 버튼을 누르세요.</p>
+        </div>
+      </div>
 
-  <div class="warn">
-    <strong>교육장 관리자 전용</strong>
-    실행하면 확인 없이 열린 프로그램을 종료하고 파일을 삭제합니다. 저장하지 않은 작업과 삭제된 파일은 되돌릴 수 없습니다. 개인 PC에서는 실행하지 마세요.
-  </div>
+      <div class="progress-track" role="progressbar" aria-label="자동 다운로드 준비 진행" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dl-progress">
+        <div class="progress-fill" id="dl-progress-fill"></div>
+      </div>
 
+      <a class="btn btn-primary" id="dl" href="AutoCleanup.bat" download="AutoCleanup.bat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="miter" aria-hidden="true">
+          <path d="M12 4v11"></path>
+          <path d="M7.5 11.5L12 16l4.5-4.5"></path>
+          <path d="M5 20h14"></path>
+        </svg>
+        <span>다운로드</span>
+      </a>
+    </section>
 
-
-
-
+    <section class="focus-block caution-block" role="note" aria-labelledby="caution-heading">
+      <div class="caution-head">
+        <span class="caution-badge" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="miter" aria-hidden="true">
+            <path d="M12 4L3 20h18L12 4z"></path>
+            <path d="M12 10v4"></path>
+            <path d="M12 17.5h.01"></path>
+          </svg>
+        </span>
+        <h2 class="caution-title" id="caution-heading">교육장 관리자 전용</h2>
+      </div>
+      <p class="caution-body">실행하면 확인 없이 열린 프로그램을 종료하고 파일을 삭제합니다. 저장하지 않은 작업과 삭제된 파일은 되돌릴 수 없습니다. 개인 PC에서는 실행하지 마세요.</p>
+    </section>
+  </main>
 </div>
+
 <script>
-{
-  /* 이 페이지를 열면 자동으로 다운로드 시작. 파일 이름을 바꾸면 아래 FILE 만 고치면 됩니다 (예: 'AutoCleanup.zip') */
+(() => {
   const FILE = 'AutoCleanup.bat';
-  const a = document.getElementById('dl');
-  a.href = FILE; a.setAttribute('download', FILE);
-  document.getElementById('fname').textContent = FILE;
-  setTimeout(() => { try { a.click(); } catch (e) {} }, 800);
-}
+  const DELAY_MS = 800;
+
+  const dl = document.getElementById('dl');
+  const fname = document.getElementById('fname');
+  const auto = document.getElementById('auto');
+  const progressBar = document.getElementById('dl-progress');
+  const progressFill = document.getElementById('dl-progress-fill');
+  const themeBtn = document.getElementById('theme-toggle');
+
+  dl.href = FILE;
+  dl.setAttribute('download', FILE);
+  fname.textContent = FILE;
+
+  function swapStatusText(nextText) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      auto.textContent = nextText;
+      return;
+    }
+    auto.classList.add('is-fading');
+    setTimeout(() => {
+      auto.textContent = nextText;
+      auto.classList.remove('is-fading');
+    }, 200);
+  }
+
+  const startTime = performance.now();
+  function tickProgress(now) {
+    const pct = Math.min(100, Math.round(((now - startTime) / DELAY_MS) * 100));
+    progressFill.style.width = `${pct}%`;
+    progressBar.setAttribute('aria-valuenow', String(pct));
+    if (pct < 100) {
+      requestAnimationFrame(tickProgress);
+    }
+  }
+  requestAnimationFrame(tickProgress);
+
+  setTimeout(() => {
+    progressFill.style.width = '100%';
+    progressBar.setAttribute('aria-valuenow', '100');
+    try {
+      dl.click();
+      swapStatusText('다운로드를 시작했습니다. 받지 못했다면 다운로드 버튼을 누르세요.');
+    } catch (e) {
+      swapStatusText('자동 다운로드에 실패했습니다. 다운로드 버튼을 눌러 내려받으세요.');
+    }
+  }, DELAY_MS);
+
+  function getEffectiveTheme() {
+    if (document.documentElement.dataset.theme === 'dark') return 'dark';
+    if (document.documentElement.dataset.theme === 'light') return 'light';
+    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
+
+  function applyTheme(theme, persist) {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    themeBtn.setAttribute('aria-checked', String(theme === 'dark'));
+    if (persist) {
+      try { localStorage.setItem('clean803-theme', theme); } catch (e) {}
+    }
+  }
+
+  applyTheme(getEffectiveTheme(), false);
+
+  themeBtn.addEventListener('click', () => {
+    const next = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
+    applyTheme(next, true);
+  });
+
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e) => {
+      try {
+        if (localStorage.getItem('clean803-theme')) return;
+      } catch (err) {}
+      applyTheme(e.matches ? 'dark' : 'light', false);
+    };
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+  }
+})();
 </script>
 </body>
 </html>
