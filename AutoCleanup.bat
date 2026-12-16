@@ -289,7 +289,8 @@ $script:CC_SkipRootDirs = @(
     'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData', 'Users',
     '$Recycle.Bin', 'System Volume Information', 'Recovery', 'PerfLogs',
     'Documents and Settings', 'Config.Msi', '$WinREAgent', '$SysReset',
-    '$Windows.~BT', '$Windows.~WS', 'MSOCache', 'OneDriveTemp', 'Intel', 'AMD', 'NVIDIA'
+    '$Windows.~BT', '$Windows.~WS', 'MSOCache', 'OneDriveTemp', 'Intel', 'AMD', 'NVIDIA',
+    'model', 'models'
 )
 
 function Get-ClaudeItemDescription {
@@ -579,7 +580,8 @@ $script:FL_SystemDriveKeep = @(
     '$Windows.~BT', '$Windows.~WS', 'MSOCache', 'OneDriveTemp', 'Intel', 'AMD', 'NVIDIA',
     'Drivers', 'inetpub', 'ESD', 'swsetup', 'Python*', 'msys64', 'cygwin*', 'tools',
     'AhnLab*', 'ESTsoft*', 'Hauri*', 'nProtect*', 'INCA*', 'Fasoo*', 'SoftCamp*', 'MarkAny*', 'DRM*',
-    'INISAFE*', 'KSign*', 'Wizvera*', 'Interezen*', 'Genian*', '*Security*', '*보안*'
+    'INISAFE*', 'KSign*', 'Wizvera*', 'Interezen*', 'Genian*', '*Security*', '*보안*',
+    'model', 'models'
 )
 
 $script:FL_AlwaysSkipNames = @('desktop.ini', 'Thumbs.db')
