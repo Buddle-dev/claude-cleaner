@@ -41,13 +41,6 @@ $ProtectPaths = @(
     # '%USERPROFILE%\Desktop\강의자료'
     # 'C:\교육자료'
 )
-# 위치와 상관없이 이 이름의 파일/폴더는 지우지 않음 (바탕화면, 다운로드, 문서 등 어디에 있든)
-#  - 폴더면 그 안의 모든 것도 보호, 이 이름의 항목이 들어 있는 상위 폴더도 지우지 않음
-#  - * 를 쓰면 비슷한 이름도 보호 (예: 'DS_보직장_교안_*' -> 'DS_보직장_교안_261208 (1).zip' 도 보호)
-$ProtectNames = @(
-    'DS_보직장_교안_261208.zip'
-    'DS_보직장_교안_261208'
-)
 # 종료하면 안 되는 프로그램 (작업 관리자 > 세부 정보 탭의 이름. .exe 는 생략 가능)
 $KeepProcesses = @(
     # 'TeamViewer'
@@ -82,6 +75,28 @@ function Write-Log {
         'TITLE' { $color = 'Cyan' }
     }
     Write-Host $line -ForegroundColor $color
+}
+
+function Show-CleanupAlert {
+    param([string]$Message, [string]$Title = 'CLEAN 803호', [switch]$Warning)
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $icon = if ($Warning) { [System.Windows.Forms.MessageBoxIcon]::Warning } else { [System.Windows.Forms.MessageBoxIcon]::Information }
+        $top = New-Object System.Windows.Forms.Form
+        $top.TopMost = $true
+        $top.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+        try {
+            [void][System.Windows.Forms.MessageBox]::Show($top, $Message, $Title, [System.Windows.Forms.MessageBoxButtons]::OK, $icon)
+        } finally {
+            $top.Dispose()
+        }
+    } catch {
+        try {
+            $ws = New-Object -ComObject WScript.Shell
+            $flags = if ($Warning) { 0x40030 } else { 0x40040 }
+            [void]$ws.Popup($Message, 0, $Title, $flags)
+        } catch {}
+    }
 }
 
 function New-Action {
@@ -217,37 +232,6 @@ function Test-Protected {
         if ($p -ieq $q) { return $true }
         if ($p.StartsWith($q + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }   # 보호 폴더 안의 항목
         if ($q.StartsWith($p + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }   # 보호 폴더를 품은 상위 폴더
-    }
-    return $false
-}
-
-# 이름 보호: 경로 중 어느 부분이라도 $ProtectNames 와 같으면 보호 (보호 이름 폴더 안의 항목 포함)
-function Test-ProtectedNameInPath {
-    param([string]$Path)
-    if (-not $ProtectNames) { return $false }
-    foreach ($seg in ($Path.TrimEnd('\') -split '\\')) {
-        foreach ($n in $ProtectNames) { if ($n -and ($seg -like $n)) { return $true } }
-    }
-    return $false
-}
-
-# 이름 보호: 지우려는 폴더 안에 보호 이름의 파일/폴더가 들어 있으면 그 폴더도 지우지 않음
-function Test-ContainsProtectedName {
-    param([string]$Dir, [int]$MaxDepth = 6)
-    if (-not $ProtectNames) { return $false }
-    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
-    $stack = New-Object System.Collections.Stack
-    $stack.Push(@($Dir, 0))
-    while ($stack.Count -gt 0) {
-        $it = $stack.Pop(); $d = [string]$it[0]; $depth = [int]$it[1]
-        try { $items = @((New-Object System.IO.DirectoryInfo($d)).GetFileSystemInfos()) } catch { continue }
-        foreach ($x in $items) {
-            foreach ($n in $ProtectNames) { if ($n -and ($x.Name -like $n)) { return $true } }
-            if (($x -is [System.IO.DirectoryInfo]) -and $depth -lt $MaxDepth -and
-                -not ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $x.Name -ne 'node_modules') {
-                $stack.Push(@($x.FullName, ($depth + 1)))
-            }
-        }
     }
     return $false
 }
@@ -1086,14 +1070,6 @@ function Get-AllActions {
             if (-not $Quiet) { Write-Log ('보호 목록에 있어 건너뜀: ' + $_.Path) }
             return $false
         }
-        if (Test-ProtectedNameInPath $_.Path) {
-            if (-not $Quiet) { Write-Log ('보호 이름이라 건너뜀: ' + $_.Path) }
-            return $false
-        }
-        if ($_.Kind -eq 'Delete' -and (Test-ContainsProtectedName $_.Path)) {
-            if (-not $Quiet) { Write-Log ('안에 보호 이름 항목이 있어 건너뜀: ' + $_.Path) }
-            return $false
-        }
         return $true
     })
 
@@ -1208,6 +1184,7 @@ $actions = @(Get-AllActions)
 
 if ($actions.Count -eq 0) {
     Write-Log '정리할 항목이 없습니다. 이미 깨끗한 상태입니다.' 'OK'
+    if (-not $Preview) { Show-CleanupAlert -Message '803호 정리가 완료되었습니다. (이미 깨끗한 상태입니다.)' }
     return
 }
 
@@ -1289,3 +1266,13 @@ if ($remain.Count -eq 0) {
 Write-Host ''
 Write-Log '종료 전 Windows 기본 폴더 점검' 'TITLE'
 Invoke-KnownFolderCheck -When '정리 후'
+
+# ---- 7) 완료 알림 창
+if ($remain.Count -eq 0) {
+    $alertMsg = '803호 정리가 완료되었습니다.'
+    if ($fail -gt 0) { $alertMsg += ("`r`n(일부 작업 실패: {0}건)" -f $fail) }
+    Show-CleanupAlert -Message $alertMsg
+} else {
+    $alertMsg = ("803호 정리가 완료되었으나, 아직 {0}개 항목이 남아 있습니다.`r`nPC를 재시작한 뒤 다시 실행해 보세요." -f $remain.Count)
+    Show-CleanupAlert -Message $alertMsg -Warning
+}
