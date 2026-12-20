@@ -1054,6 +1054,105 @@ function Invoke-ProcessActions {
 }
 # ===== 모듈 끝: modules/Processes.ps1 =====
 
+# ===== 모듈: modules/Startup.ps1 =====
+# 현재 계정의 로그인 자동 실행만 정리한다. 바로가기의 대상 파일은 열거나 삭제하지 않는다.
+$script:StartupRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$script:StartupFolder = [Environment]::GetFolderPath('Startup')
+# PowerShell 해시 테이블은 대소문자를 구분하지 않는다.
+$script:StartupApps = @{
+    'kakaotalk'     = '카카오톡'
+    'KakaoTalk.exe' = '카카오톡'
+    'firefox.exe'   = 'Firefox'
+    'chrome.exe'    = 'Chrome'
+}
+
+function Get-StartupApp {
+    param([string]$Command, [string]$Name)
+    # 실행 명령이 비어 있는 카카오톡 등록만 이름으로 판별한다.
+    if ([string]::IsNullOrWhiteSpace($Command) -and $Name -ieq 'kakaotalk') {
+        return $script:StartupApps[$Name]
+    }
+    # 첫 실행 파일만 확인한다. 다른 프로그램의 인수로 넘어간 경로는 제외한다.
+    if ($Command -match '^\s*"([^"]+)"(?:\s|$)') {
+        $exe = $Matches[1]
+    } elseif ($Command -match '^\s*((?:[a-z]:[\\/]|\\\\|%[^%]+%[\\/])[^":]*?\.exe)(?:\s|$)') {
+        $exe = $Matches[1]
+    } elseif ($Command -match '^\s*([^\s"]+)(?:\s|$)') {
+        # 확장자 없이 등록된 kakaotalk 또는 실행 경로
+        $exe = $Matches[1]
+    } else { return }
+    $script:StartupApps[($exe -split '[\\/]')[-1]]
+}
+
+function Get-StartupActions {
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:StartupRunKey)
+        if ($key) {
+            foreach ($name in $key.GetValueNames()) {
+                $command = $key.GetValue($name)
+                if (-not $name -or $command -isnot [string]) { continue }
+                $app = Get-StartupApp -Command $command -Name $name
+                if ($app) {
+                    $data = @{ Name = $name; Command = $command }
+                    New-Action -Kind 'StartupRun' -Path "HKCU\$script:StartupRunKey\$name" -Owner '시작프로그램' `
+                        -Detail "$app 자동 실행 등록 해제" -Data $data
+                }
+            }
+        }
+    } catch {
+        Write-Log ('시작프로그램 레지스트리 조회 실패: ' + $_.Exception.Message) 'WARN'
+    } finally {
+        if ($key) { $key.Close() }
+    }
+
+    if (-not $script:StartupFolder) { return }
+    try {
+        $links = @(Get-ChildItem -LiteralPath $script:StartupFolder -Filter '*.lnk' -File -Force -ErrorAction Stop)
+        if (-not $links.Count) { return }
+        $shell = New-Object -ComObject WScript.Shell -ErrorAction Stop
+        foreach ($link in $links) {
+            if ($link.Extension -ne '.lnk') { continue }
+            try {
+                $target = $shell.CreateShortcut($link.FullName).TargetPath
+                if (-not $target) { continue }
+                $app = $script:StartupApps[[IO.Path]::GetFileName($target)]
+                if ($app) {
+                    New-Action -Kind 'StartupLink' -Path $link.FullName -Owner '시작프로그램' `
+                        -Detail "$app 시작 바로가기 제거" -Data $target
+                }
+            } catch {
+                Write-Log ('시작 바로가기 확인 실패: ' + $link.FullName) 'WARN'
+            }
+        }
+    } catch {
+        Write-Log ('시작프로그램 폴더 조회 실패: ' + $_.Exception.Message) 'WARN'
+    }
+}
+
+function Invoke-StartupAction {
+    param($Action)
+    # 검색 이후 다른 프로그램으로 바뀐 항목은 건드리지 않는다.
+    if ($Action.Kind -eq 'StartupRun') {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:StartupRunKey, $true)
+        if (-not $key) { return }
+        try {
+            $command = $key.GetValue($Action.Data.Name)
+            if ($null -eq $command) { return }
+            if ($command -isnot [string] -or $command -cne $Action.Data.Command) { throw '자동 실행 명령이 변경되었습니다' }
+            $key.DeleteValue($Action.Data.Name, $false)
+        } finally {
+            $key.Close()
+        }
+    } elseif ($Action.Kind -eq 'StartupLink') {
+        if (-not (Test-Path -LiteralPath $Action.Path -PathType Leaf)) { return }
+        $shell = New-Object -ComObject WScript.Shell -ErrorAction Stop
+        if ($shell.CreateShortcut($Action.Path).TargetPath -ne $Action.Data) { throw '바로가기 대상이 변경되었습니다' }
+        [IO.File]::Delete($Action.Path)
+    }
+}
+# ===== 모듈 끝: modules/Startup.ps1 =====
+
 # 경로가 아닌 작업 (보호 목록/검증 대상에서 제외)
 $NonPathKinds = @('CloseApp', 'CloseExplorer', 'EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')
 $ProcessKinds = @('CloseApp', 'CloseExplorer')
@@ -1065,6 +1164,7 @@ function Get-AllActions {
     if (-not $NoProcesses) { $all += @(Get-ProcessActions) }
     $all += @(Get-ClaudeCodeActions -Profiles $Profiles -BaselineDir $BaselineDir -ToolRoot $SelfPath)
     $all += @(Get-FilesActions)
+    $all += @(Get-StartupActions)
 
     $all = @($all | Where-Object {
         if ($NonPathKinds -contains $_.Kind) { return $true }
@@ -1195,6 +1295,7 @@ Write-Host ''
 Write-Log ('정리 대상 {0}개' -f $actions.Count) 'TITLE'
 $kindLabel = @{
     CloseApp = '[종료]'; CloseExplorer = '[창닫기]'; Delete = '[삭제]'; JsonStrip = '[설정정리]'; Restore = '[기준복원]'
+    StartupRun = '[시작등록 해제]'; StartupLink = '[시작 바로가기 제거]'
     EmptyRecycleBin = '[휴지통]'; ClearRecent = '[최근항목]'; ClearClipboard = '[클립보드]'
 }
 foreach ($g in ($actions | Group-Object Owner)) {
@@ -1234,6 +1335,7 @@ if ($procActions.Count -gt 0) {
 foreach ($a in ($actions | Where-Object { ($ProcessKinds -notcontains $_.Kind) -and ($_.Kind -ne 'ClearClipboard') } | Sort-Object @{ Expression = { Get-ActionOrder $_ } })) {
     try {
         if ($a.Kind -in @('EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')) { Invoke-FilesAction -Action $a }
+        elseif ($a.Kind -in @('StartupRun', 'StartupLink')) { Invoke-StartupAction -Action $a }
         else { Invoke-CleanupAction -Action $a -BackupDir $BackupDir }
         Write-Log ('완료: {0} {1}' -f $kindLabel[$a.Kind], $a.Path) 'OK'
         $ok++
