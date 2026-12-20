@@ -1060,16 +1060,19 @@ $script:StartupRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $script:StartupFolder = [Environment]::GetFolderPath('Startup')
 # PowerShell 해시 테이블은 대소문자를 구분하지 않는다.
 $script:StartupApps = @{
-    'kakaotalk'     = '카카오톡'
-    'KakaoTalk.exe' = '카카오톡'
-    'firefox.exe'   = 'Firefox'
-    'chrome.exe'    = 'Chrome'
+    'kakaotalk'         = '카카오톡'
+    'KakaoTalk.exe'     = '카카오톡'
+    'firefox.exe'       = 'Firefox'
+    'chrome.exe'        = 'Chrome'
+    'Perplexity'        = 'Perplexity'
+    'Perplexity.exe'    = 'Perplexity'
+    'Perplexity AI.exe' = 'Perplexity'
 }
 
 function Get-StartupApp {
     param([string]$Command, [string]$Name)
-    # 실행 명령이 비어 있는 카카오톡 등록만 이름으로 판별한다.
-    if ([string]::IsNullOrWhiteSpace($Command) -and $Name -ieq 'kakaotalk') {
+    # 실행 명령이 비었을 때만 등록 이름을 확인한다.
+    if ([string]::IsNullOrWhiteSpace($Command) -and $Name -in @('kakaotalk', 'Perplexity')) {
         return $script:StartupApps[$Name]
     }
     # 첫 실행 파일만 확인한다. 다른 프로그램의 인수로 넘어간 경로는 제외한다.
@@ -1077,9 +1080,10 @@ function Get-StartupApp {
         $exe = $Matches[1]
     } elseif ($Command -match '^\s*((?:[a-z]:[\\/]|\\\\|%[^%]+%[\\/])[^":]*?\.exe)(?:\s|$)') {
         $exe = $Matches[1]
-    } elseif ($Command -match '^\s*([^\s"]+)(?:\s|$)') {
-        # 확장자 없이 등록된 kakaotalk 또는 실행 경로
+    } elseif ($Command -match '^\s*(Perplexity AI\.exe|[^\s"]+)(?:\s|$)') {
         $exe = $Matches[1]
+        # Perplexity Updater.exe 같은 별도 프로그램을 확장자 없는 앱 이름으로 오인하지 않는다.
+        if ($exe -ieq 'Perplexity' -and $Command -notmatch '^\s*Perplexity\s*(?:$|\s[-/])') { return }
     } else { return }
     $script:StartupApps[($exe -split '[\\/]')[-1]]
 }
