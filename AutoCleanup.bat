@@ -1058,6 +1058,10 @@ function Invoke-ProcessActions {
 # 현재 계정의 로그인 자동 실행만 정리한다. 바로가기의 대상 파일은 열거나 삭제하지 않는다.
 $script:StartupRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $script:StartupFolder = [Environment]::GetFolderPath('Startup')
+$script:TeamsStartupTasks = @(
+    'MSTeams_8wekyb3d8bbwe\TeamsTfwStartupTask'
+    'MicrosoftTeams_8wekyb3d8bbwe\TeamsStartupTask'
+)
 # PowerShell 해시 테이블은 대소문자를 구분하지 않는다.
 $script:StartupApps = @{
     'kakaotalk'         = '카카오톡'
@@ -1069,6 +1073,11 @@ $script:StartupApps = @{
     'Perplexity'        = 'Perplexity'
     'Perplexity.exe'    = 'Perplexity'
     'Perplexity AI.exe' = 'Perplexity'
+    'OneDrive.exe'      = 'OneDrive'
+    'Teams.exe'         = 'Microsoft Teams'
+    'ms-teams.exe'      = 'Microsoft Teams'
+    'msteams.exe'       = 'Microsoft Teams'
+    'msteams_autostarter.exe' = 'Microsoft Teams'
 }
 
 function Get-StartupApp {
@@ -1077,7 +1086,7 @@ function Get-StartupApp {
     if ([string]::IsNullOrWhiteSpace($Command) -and $Name -in @('kakaotalk', 'Perplexity')) {
         return $script:StartupApps[$Name]
     }
-    # 첫 실행 파일만 확인한다. 다른 프로그램의 인수로 넘어간 경로는 제외한다.
+    # 다른 프로그램의 인수로 넘어간 경로는 제외한다.
     if ($Command -match '^\s*"([^"]+)"(?:\s|$)') {
         $exe = $Matches[1]
     } elseif ($Command -match '^\s*((?:[a-z]:[\\/]|\\\\|%[^%]+%[\\/])[^":]*?\.exe)(?:\s|$)') {
@@ -1087,6 +1096,12 @@ function Get-StartupApp {
         # Perplexity Updater.exe 같은 별도 프로그램을 확장자 없는 앱 이름으로 오인하지 않는다.
         if ($exe -ieq 'Perplexity' -and $Command -notmatch '^\s*Perplexity\s*(?:$|\s[-/])') { return }
     } else { return }
+    # 구버전 Teams는 전용 Update.exe에 Teams.exe 실행을 요청한다.
+    $arguments = $Command.Substring($Matches[0].Length)
+    if ($exe -match '[\\/]Teams[\\/]Update\.exe$' -and
+        $arguments -match '^\s*--processStart\s+(?:"Teams\.exe"|Teams\.exe)(?:\s|$)') {
+        return 'Microsoft Teams'
+    }
     $script:StartupApps[($exe -split '[\\/]')[-1]]
 }
 
@@ -1112,6 +1127,28 @@ function Get-StartupActions {
         if ($key) { $key.Close() }
     }
 
+    # 패키지로 설치된 Teams는 Run과 별도의 Windows 시작 작업을 사용한다.
+    $systemAppData = 'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData'
+    foreach ($task in $script:TeamsStartupTasks) {
+        $path = "$systemAppData\$task"
+        $key = $null
+        try {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path)
+            if (-not $key) { continue }
+            $state = $key.GetValue('State')
+            if ($state -eq 2) {
+                New-Action -Kind 'TeamsStartupTask' -Path "HKCU\$path\State" -Owner '시작프로그램' `
+                    -Detail 'Microsoft Teams 자동 실행 끄기' -Data $path
+            } elseif ($state -eq 4) {
+                Write-Log '관리자 정책으로 Microsoft Teams 자동 실행이 설정되어 있습니다.' 'WARN'
+            }
+        } catch {
+            Write-Log ('Teams 시작 작업 조회 실패: ' + $_.Exception.Message) 'WARN'
+        } finally {
+            if ($key) { $key.Close() }
+        }
+    }
+
     if (-not $script:StartupFolder) { return }
     try {
         $links = @(Get-ChildItem -LiteralPath $script:StartupFolder -Filter '*.lnk' -File -Force -ErrorAction Stop)
@@ -1120,9 +1157,10 @@ function Get-StartupActions {
         foreach ($link in $links) {
             if ($link.Extension -ne '.lnk') { continue }
             try {
-                $target = $shell.CreateShortcut($link.FullName).TargetPath
-                if (-not $target) { continue }
-                $app = $script:StartupApps[[IO.Path]::GetFileName($target)]
+                $shortcut = $shell.CreateShortcut($link.FullName)
+                if (-not $shortcut.TargetPath) { continue }
+                $target = '"{0}" {1}' -f $shortcut.TargetPath, $shortcut.Arguments
+                $app = Get-StartupApp -Command $target
                 if ($app) {
                     New-Action -Kind 'StartupLink' -Path $link.FullName -Owner '시작프로그램' `
                         -Detail "$app 시작 바로가기 제거" -Data $target
@@ -1150,10 +1188,23 @@ function Invoke-StartupAction {
         } finally {
             $key.Close()
         }
+    } elseif ($Action.Kind -eq 'TeamsStartupTask') {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Action.Data, $true)
+        if (-not $key) { return }
+        try {
+            # 사용자 활성화(2)에서 사용자 비활성화(1)로만 전환한다.
+            if ($key.GetValue('State') -eq 2) {
+                $key.SetValue('State', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+            }
+        } finally {
+            $key.Close()
+        }
     } elseif ($Action.Kind -eq 'StartupLink') {
         if (-not (Test-Path -LiteralPath $Action.Path -PathType Leaf)) { return }
         $shell = New-Object -ComObject WScript.Shell -ErrorAction Stop
-        if ($shell.CreateShortcut($Action.Path).TargetPath -ne $Action.Data) { throw '바로가기 대상이 변경되었습니다' }
+        $shortcut = $shell.CreateShortcut($Action.Path)
+        $target = '"{0}" {1}' -f $shortcut.TargetPath, $shortcut.Arguments
+        if ($target -cne $Action.Data) { throw '바로가기 대상이 변경되었습니다' }
         [IO.File]::Delete($Action.Path)
     }
 }
@@ -1301,7 +1352,7 @@ Write-Host ''
 Write-Log ('정리 대상 {0}개' -f $actions.Count) 'TITLE'
 $kindLabel = @{
     CloseApp = '[종료]'; CloseExplorer = '[창닫기]'; Delete = '[삭제]'; JsonStrip = '[설정정리]'; Restore = '[기준복원]'
-    StartupRun = '[시작등록 해제]'; StartupLink = '[시작 바로가기 제거]'
+    StartupRun = '[시작등록 해제]'; StartupLink = '[시작 바로가기 제거]'; TeamsStartupTask = '[시작 작업 끄기]'
     EmptyRecycleBin = '[휴지통]'; ClearRecent = '[최근항목]'; ClearClipboard = '[클립보드]'
 }
 foreach ($g in ($actions | Group-Object Owner)) {
@@ -1341,7 +1392,7 @@ if ($procActions.Count -gt 0) {
 foreach ($a in ($actions | Where-Object { ($ProcessKinds -notcontains $_.Kind) -and ($_.Kind -ne 'ClearClipboard') } | Sort-Object @{ Expression = { Get-ActionOrder $_ } })) {
     try {
         if ($a.Kind -in @('EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')) { Invoke-FilesAction -Action $a }
-        elseif ($a.Kind -in @('StartupRun', 'StartupLink')) { Invoke-StartupAction -Action $a }
+        elseif ($a.Kind -in @('StartupRun', 'StartupLink', 'TeamsStartupTask')) { Invoke-StartupAction -Action $a }
         else { Invoke-CleanupAction -Action $a -BackupDir $BackupDir }
         Write-Log ('완료: {0} {1}' -f $kindLabel[$a.Kind], $a.Path) 'OK'
         $ok++
