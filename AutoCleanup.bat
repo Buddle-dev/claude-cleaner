@@ -19,7 +19,7 @@ exit /b
 <#
   교육장 PC 클렌징 도구 - 메인 스크립트
   - 더블클릭용 AutoCleanup.bat 에서 호출됩니다. 사전 설정 없이 바로 실행됩니다.
-  - 흐름: 대상 검색 -> 목록 표시 -> 바로 삭제 (확인 질문 없음) -> 재검사로 검증 -> Claude Code CLI 업데이트
+  - 흐름: 프로그램 종료 -> Claude 계정 정리 -> CLI 업데이트와 나머지 정리 병렬 실행 -> 완료 알림
   - Windows PowerShell 5.1 기준으로 작성 (PowerShell 7 에서도 동작)
 
   옵션
@@ -400,15 +400,11 @@ function Get-FileHashSafe {
     try { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash } catch { return '' }
 }
 
-function Get-ClaudeCodeActions {
-    param([string[]]$Profiles, [string]$BaselineDir, [string]$ToolRoot)
+function Get-ClaudeAccountActions {
+    param([string[]]$Profiles, [string]$BaselineDir)
     $actions = New-Object System.Collections.Generic.List[object]
-
-    $scanExclude = @($ToolRoot)
-
     foreach ($set in (Get-ClaudeCodeConfigSets -Profiles $Profiles)) {
         $owner = '계정: ' + $set.Label
-        $scanExclude += $set.ClaudeDir
 
         # 1) ~/.claude 내부 (남길 것 빼고 전부)
         if (Test-Path -LiteralPath $set.ClaudeDir) {
@@ -466,9 +462,17 @@ function Get-ClaudeCodeActions {
         }
     }
 
-    # 6) 프로젝트 폴더의 .mcp.json / .claude\ / CLAUDE.md (사용자 폴더 + C:\ 아래 폴더)
+    return $actions.ToArray()
+}
+
+function Get-ClaudeProjectActions {
+    param([string[]]$Profiles, [string]$ToolRoot)
+    $actions = New-Object System.Collections.Generic.List[object]
+    $scanExclude = @($ToolRoot)
+    # 프로젝트 폴더의 .mcp.json / .claude\ / CLAUDE.md (사용자 폴더 + C:\ 아래 폴더)
     $roots = @()
     foreach ($set in (Get-ClaudeCodeConfigSets -Profiles $Profiles)) {
+        $scanExclude += $set.ClaudeDir
         if ($set.Home) { $roots += [pscustomobject]@{ Path = $set.Home; Owner = ('계정: ' + $set.Label) } }
     }
     $sysRoot = $env:SystemDrive + '\'
@@ -1211,17 +1215,18 @@ function Invoke-StartupAction {
 # ===== 모듈 끝: modules/Startup.ps1 =====
 
 # 경로가 아닌 작업 (보호 목록/검증 대상에서 제외)
-$NonPathKinds = @('CloseApp', 'CloseExplorer', 'EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')
-$ProcessKinds = @('CloseApp', 'CloseExplorer')
+$NonPathKinds = @('EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')
 
-# 모든 모듈의 정리 대상 수집 + 보호 목록 적용 + 중복(이미 지울 폴더 안의 항목) 제거
-function Get-AllActions {
-    param([switch]$Quiet, [switch]$NoProcesses)
-    $all = @()
-    if (-not $NoProcesses) { $all += @(Get-ProcessActions) }
-    $all += @(Get-ClaudeCodeActions -Profiles $Profiles -BaselineDir $BaselineDir -ToolRoot $SelfPath)
-    $all += @(Get-FilesActions)
-    $all += @(Get-StartupActions)
+# 두 단계에 같은 보호 목록과 중복 제거 규칙을 적용한다.
+function Get-CleanupActions {
+    param([switch]$ClaudeAccount, [switch]$Quiet)
+    if ($ClaudeAccount) {
+        $all = @(Get-ClaudeAccountActions -Profiles $Profiles -BaselineDir $BaselineDir)
+    } else {
+        $all = @(Get-ClaudeProjectActions -Profiles $Profiles -ToolRoot $SelfPath)
+        $all += @(Get-FilesActions)
+        $all += @(Get-StartupActions)
+    }
 
     $all = @($all | Where-Object {
         if ($NonPathKinds -contains $_.Kind) { return $true }
@@ -1253,7 +1258,7 @@ function Get-ActionOrder {
     switch ($A.Kind) {
         'EmptyRecycleBin' { return 8 }
         'ClearRecent'     { return 9 }
-        'ClearClipboard'  { return 9 }
+        'ClearClipboard'  { return 10 }
         default           { return 5 }
     }
 }
@@ -1331,7 +1336,7 @@ function Get-ClaudeCodeCli {
     }
 }
 
-function Invoke-ClaudeCodeCommand {
+function Start-ClaudeCodeCommand {
     param([string]$Cli, [ValidateSet('--version', 'update')][string]$Argument)
 
     $process = New-Object System.Diagnostics.Process
@@ -1353,25 +1358,46 @@ function Invoke-ClaudeCodeCommand {
         }
 
         [void]$process.Start()
+        $timer = [Diagnostics.Stopwatch]::StartNew()
         $process.StandardInput.Close()
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        $timeout = if ($Argument -eq 'update') { 180000 } else { 15000 }
-        if (-not $process.WaitForExit($timeout)) {
+        return [pscustomobject]@{
+            Process = $process
+            Timer = $timer
+            Argument = $Argument
+            Stdout = $process.StandardOutput.ReadToEndAsync()
+            Stderr = $process.StandardError.ReadToEndAsync()
+        }
+    } catch {
+        $process.Dispose()
+        throw
+    }
+}
+
+function Wait-ClaudeCodeCommand {
+    param($Command)
+    $process = $Command.Process
+    $argument = $Command.Argument
+    try {
+        # 다른 정리 작업과 겹친 시간도 제한 시간에 포함한다.
+        $timeout = if ($argument -eq 'update') { 180000 } else { 15000 }
+        $remaining = [Math]::Max(0L, $timeout - $Command.Timer.ElapsedMilliseconds)
+        if (-not $process.WaitForExit([int]$remaining)) {
             # npm 런처의 자식 프로세스까지 종료한다.
             & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F 2>$null | Out-Null
-            throw "claude $Argument 시간 초과"
+            throw "claude $argument 시간 초과"
         }
+        $stdout = $Command.Stdout
+        $stderr = $Command.Stderr
         if (-not $stdout.Wait(3000) -or -not $stderr.Wait(3000)) {
-            throw "claude $Argument 출력 대기 시간 초과"
+            throw "claude $argument 출력 대기 시간 초과"
         }
         $output = $stdout.Result.Trim()
         $errorText = $stderr.Result.Trim()
         if ($process.ExitCode -ne 0) {
-            throw ("claude {0} 실패 (종료 코드 {1}) {2} {3}" -f $Argument, $process.ExitCode, $errorText, $output)
+            throw ("claude {0} 실패 (종료 코드 {1}) {2} {3}" -f $argument, $process.ExitCode, $errorText, $output)
         }
         if ($errorText) { Write-Log $errorText 'WARN' }
-        if ($Argument -eq '--version' -and $output -notmatch '^\d+\.\d+\.\d+') {
+        if ($argument -eq '--version' -and $output -notmatch '^\d+\.\d+\.\d+') {
             throw 'Claude Code CLI 버전을 확인할 수 없습니다.'
         }
         return $output
@@ -1380,25 +1406,75 @@ function Invoke-ClaudeCodeCommand {
     }
 }
 
-function Invoke-ClaudeCodeUpdate {
+function Start-ClaudeCodeUpdate {
     try {
         $cli = Get-ClaudeCodeCli
         if (-not $cli) {
             Write-Log 'Claude Code CLI를 찾지 못해 업데이트를 건너뜁니다.'
-            return 'Claude Code CLI 미설치 또는 경로 확인 필요'
+            return @{ Message = 'Claude Code CLI 미설치 또는 경로 확인 필요' }
         }
         Write-Log ('Claude Code CLI 업데이트 확인: ' + $cli) 'TITLE'
-        $before = Invoke-ClaudeCodeCommand -Cli $cli -Argument '--version'
+        $before = Wait-ClaudeCodeCommand (Start-ClaudeCodeCommand $cli '--version')
         Write-Log ('업데이트 전: ' + $before)
-        $result = Invoke-ClaudeCodeCommand -Cli $cli -Argument 'update'
+        $command = Start-ClaudeCodeCommand $cli 'update'
+        return @{ Cli = $cli; Before = $before; Command = $command }
+    } catch {
+        Write-Log ('Claude Code 업데이트 시작 실패: ' + $_.Exception.Message) 'WARN'
+        return @{ Message = 'Claude Code 업데이트 시작 실패 (로그 참조)' }
+    }
+}
+
+function Complete-ClaudeCodeUpdate {
+    param($Update)
+    if ($Update.Message) { return $Update.Message }
+    try {
+        if (-not $Update.Command.Process.HasExited) { Write-Log 'Claude Code 업데이트 완료를 기다리는 중입니다.' }
+        $result = Wait-ClaudeCodeCommand $Update.Command
         if ($result) { Write-Log $result }
-        $after = Invoke-ClaudeCodeCommand -Cli $cli -Argument '--version'
+        $after = Wait-ClaudeCodeCommand (Start-ClaudeCodeCommand $Update.Cli '--version')
         Write-Log ('업데이트 후: ' + $after) 'OK'
-        if ($before -eq $after) { return "Claude Code 버전 유지: $after" }
-        return "Claude Code 업데이트: $before → $after"
+        if ($Update.Before -eq $after) { return "Claude Code 버전 유지: $after" }
+        return "Claude Code 업데이트: $($Update.Before) → $after"
     } catch {
         Write-Log ('Claude Code 업데이트 확인 실패: ' + $_.Exception.Message) 'WARN'
         return 'Claude Code 업데이트 확인 실패 (로그 참조)'
+    }
+}
+
+$kindLabel = @{
+    CloseApp = '[종료]'; CloseExplorer = '[창닫기]'; Delete = '[삭제]'; JsonStrip = '[설정정리]'; Restore = '[기준복원]'
+    StartupRun = '[시작등록 해제]'; StartupLink = '[시작 바로가기 제거]'; TeamsStartupTask = '[시작 작업 끄기]'
+    EmptyRecycleBin = '[휴지통]'; ClearRecent = '[최근항목]'; ClearClipboard = '[클립보드]'
+}
+
+function Show-CleanupActions {
+    param($Actions)
+    if (-not $Actions.Count) { return }
+    Write-Log ('정리 대상 {0}개' -f $Actions.Count) 'TITLE'
+    foreach ($g in ($Actions | Group-Object Owner)) {
+        Write-Host ''
+        Write-Host ('  ■ {0}  ({1}개)' -f $g.Name, $g.Count) -ForegroundColor Cyan
+        foreach ($a in $g.Group) {
+            Write-Host ('    {0} {1}' -f $kindLabel[$a.Kind], $a.Detail) -ForegroundColor White
+            Write-Host ('           {0}' -f $a.Path) -ForegroundColor DarkGray
+        }
+    }
+    Write-Host ''
+}
+
+function Invoke-CleanupActions {
+    param($Actions, $Counts)
+    foreach ($a in ($Actions | Sort-Object @{ Expression = { Get-ActionOrder $_ } })) {
+        try {
+            if ($a.Kind -in @('EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')) { Invoke-FilesAction -Action $a }
+            elseif ($a.Kind -in @('StartupRun', 'StartupLink', 'TeamsStartupTask')) { Invoke-StartupAction -Action $a }
+            else { Invoke-CleanupAction -Action $a -BackupDir $BackupDir }
+            Write-Log ('완료: {0} {1}' -f $kindLabel[$a.Kind], $a.Path) 'OK'
+            $Counts.Ok++
+        } catch {
+            Write-Log ('실패: {0} {1} -> {2}' -f $kindLabel[$a.Kind], $a.Path, $_.Exception.Message) 'ERROR'
+            $Counts.Fail++
+        }
     }
 }
 
@@ -1422,108 +1498,66 @@ Write-Log '시작 전 Windows 기본 폴더 점검' 'TITLE'
 Invoke-KnownFolderCheck -When '시작 전' -NoRepair:$Preview
 Write-Host ''
 
-# ---- 1) 검색
-Write-Log '정리 대상을 찾는 중입니다... (잠시 걸릴 수 있습니다)' 'TITLE'
-$actions = @(Get-AllActions)
-
-if ($Preview) { Write-Log '일반 실행에서는 정리 후 설치된 Claude Code CLI의 업데이트를 확인합니다.' }
-if ($actions.Count -eq 0) {
-    Write-Log '정리할 항목이 없습니다. 이미 깨끗한 상태입니다.' 'OK'
-    if (-not $Preview) {
-        $updateMessage = Invoke-ClaudeCodeUpdate
-        Show-CleanupAlert -Message "803호 정리가 완료되었습니다. (이미 깨끗한 상태입니다.)`r`n$updateMessage"
-    }
-    return
-}
-
-# ---- 2) 목록 표시
-Write-Host ''
-Write-Log ('정리 대상 {0}개' -f $actions.Count) 'TITLE'
-$kindLabel = @{
-    CloseApp = '[종료]'; CloseExplorer = '[창닫기]'; Delete = '[삭제]'; JsonStrip = '[설정정리]'; Restore = '[기준복원]'
-    StartupRun = '[시작등록 해제]'; StartupLink = '[시작 바로가기 제거]'; TeamsStartupTask = '[시작 작업 끄기]'
-    EmptyRecycleBin = '[휴지통]'; ClearRecent = '[최근항목]'; ClearClipboard = '[클립보드]'
-}
-foreach ($g in ($actions | Group-Object Owner)) {
-    Write-Host ''
-    Write-Host ('  ■ {0}  ({1}개)' -f $g.Name, $g.Count) -ForegroundColor Cyan
-    foreach ($a in $g.Group) {
-        Write-Host ('    {0} {1}' -f $kindLabel[$a.Kind], $a.Detail) -ForegroundColor White
-        Write-Host ('           {0}' -f $a.Path) -ForegroundColor DarkGray
-    }
-}
-Write-Host ''
-
-# ---- 3) 미리보기 모드면 여기서 끝
+# ---- 1) 미리보기에서는 전체 목록만 표시한다.
+$procActions = @(Get-ProcessActions)
 if ($Preview) {
-    Write-Log '미리보기 모드: 아무것도 삭제하지 않았습니다. 실제 정리는 AutoCleanup.bat 을 실행하세요.' 'WARN'
+    Write-Log '미리보기: 일반 실행 시 Claude 계정 정리 후 CLI 업데이트와 나머지 정리를 동시에 진행합니다.'
+    $actions = $procActions + @(Get-CleanupActions -ClaudeAccount) + @(Get-CleanupActions)
+    Show-CleanupActions $actions
+    Write-Log '미리보기 모드: 삭제와 업데이트를 실행하지 않았습니다.' 'WARN'
     return
 }
 
-# ---- 4) 실행
+# ---- 2) 프로그램 종료 (파일 잠금 해제)
 if (Test-Path -LiteralPath $BackupDir) { Remove-PathSafe $BackupDir | Out-Null }
 New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
 
-$ok = 0; $fail = 0
-
-# 4-1) 열린 프로그램 종료 (파일 잠금 해제)
-$procActions = @(Get-ProcessActions)
+$counts = @{ Ok = 0; Fail = 0 }
+Show-CleanupActions $procActions
 if ($procActions.Count -gt 0) {
     Write-Log '열린 프로그램을 종료하는 중...' 'TITLE'
     foreach ($r in (Invoke-ProcessActions -Actions $procActions)) {
-        if ($r.Ok) { Write-Log ('완료: {0} {1}' -f $kindLabel[$r.Action.Kind], $r.Action.Detail) 'OK'; $ok++ }
-        else { Write-Log ('실패: {0} {1} -> {2}' -f $kindLabel[$r.Action.Kind], $r.Action.Detail, $r.Error) 'ERROR'; $fail++ }
+        if ($r.Ok) { Write-Log ('완료: {0} {1}' -f $kindLabel[$r.Action.Kind], $r.Action.Detail) 'OK'; $counts.Ok++ }
+        else { Write-Log ('실패: {0} {1} -> {2}' -f $kindLabel[$r.Action.Kind], $r.Action.Detail, $r.Error) 'ERROR'; $counts.Fail++ }
     }
     Start-Sleep -Milliseconds 1500
 }
 
-# 4-2) 파일/설정 정리
-foreach ($a in ($actions | Where-Object { ($ProcessKinds -notcontains $_.Kind) -and ($_.Kind -ne 'ClearClipboard') } | Sort-Object @{ Expression = { Get-ActionOrder $_ } })) {
-    try {
-        if ($a.Kind -in @('EmptyRecycleBin', 'ClearRecent', 'ClearClipboard')) { Invoke-FilesAction -Action $a }
-        elseif ($a.Kind -in @('StartupRun', 'StartupLink', 'TeamsStartupTask')) { Invoke-StartupAction -Action $a }
-        else { Invoke-CleanupAction -Action $a -BackupDir $BackupDir }
-        Write-Log ('완료: {0} {1}' -f $kindLabel[$a.Kind], $a.Path) 'OK'
-        $ok++
-    } catch {
-        Write-Log ('실패: {0} {1} -> {2}' -f $kindLabel[$a.Kind], $a.Path, $_.Exception.Message) 'ERROR'
-        $fail++
-    }
+# ---- 3) 업데이트가 사용하는 계정 파일은 먼저 정리하고 검증한다.
+Write-Log 'Claude 계정 설정과 사용 기록을 정리하는 중입니다.' 'TITLE'
+$accountActions = @(Get-CleanupActions -ClaudeAccount)
+Show-CleanupActions $accountActions
+Invoke-CleanupActions $accountActions $counts
+$remain = @(Get-CleanupActions -ClaudeAccount -Quiet)
+
+# ---- 4) CLI 업데이트 중 프로젝트 검색, 파일 및 시작프로그램 정리, 재검사를 진행한다.
+$update = Start-ClaudeCodeUpdate
+try {
+    Write-Log '프로젝트와 나머지 정리 대상을 찾는 중입니다.' 'TITLE'
+    $actions = @(Get-CleanupActions)
+    Show-CleanupActions $actions
+    Invoke-CleanupActions $actions $counts
+
+    Write-Log '검증: 다시 검사하는 중...' 'TITLE'
+    $remain += @(Get-CleanupActions -Quiet | Where-Object { $_.Kind -ne 'ClearClipboard' })
+
+    Write-Log '종료 전 Windows 기본 폴더 점검' 'TITLE'
+    Invoke-KnownFolderCheck -When '정리 후'
+} finally {
+    $updateMessage = Complete-ClaudeCodeUpdate $update
 }
 
-# 4-3) 클립보드 비우기
-foreach ($a in @($actions | Where-Object { $_.Kind -eq 'ClearClipboard' })) {
-    try { Invoke-FilesAction -Action $a; Write-Log ('완료: {0} {1}' -f $kindLabel[$a.Kind], $a.Path) 'OK'; $ok++ }
-    catch { Write-Log ('실패: {0} {1} -> {2}' -f $kindLabel[$a.Kind], $a.Path, $_.Exception.Message) 'ERROR'; $fail++ }
-}
-
-# ---- 5) 검증 (다시 검색해서 남은 것이 있는지 확인)
+# ---- 5) 두 작업의 결과를 함께 표시한다.
 Write-Host ''
-Write-Log '검증: 다시 검사하는 중...' 'TITLE'
-$remain = @(Get-AllActions -Quiet -NoProcesses | Where-Object { $_.Kind -ne 'ClearClipboard' })
-
-Write-Host ''
-Write-Log ('결과: 성공 {0} / 실패 {1}' -f $ok, $fail) 'TITLE'
+Write-Log ('결과: 성공 {0} / 실패 {1}' -f $counts.Ok, $counts.Fail) 'TITLE'
 if ($remain.Count -eq 0) {
     Write-Log '검증 통과: 남은 실습 파일/폴더, Claude Code 스킬/MCP/사용 기록이 없습니다.' 'OK'
+    $alertMsg = '803호 정리가 완료되었습니다.'
+    if ($counts.Fail -gt 0) { $alertMsg += ("`r`n(일부 작업 실패: {0}건)" -f $counts.Fail) }
 } else {
     Write-Log ('검증: 아직 {0}개 항목이 남아 있습니다. (사용 중인 파일이거나 권한 문제)' -f $remain.Count) 'ERROR'
     foreach ($r in $remain) { Write-Log ('  남음: ' + $r.Path) 'ERROR' }
     Write-Log 'PC 를 재시작한 뒤 다시 실행해 보세요.' 'WARN'
-}
-
-# ---- 6) 끝난 뒤 기본 폴더 점검 (정리 중에 사라졌다면 원인 기록 + 복구)
-Write-Host ''
-Write-Log '종료 전 Windows 기본 폴더 점검' 'TITLE'
-Invoke-KnownFolderCheck -When '정리 후'
-
-# ---- 7) 정리 결과와 별도로 CLI 업데이트 결과를 알림 창에 표시
-$updateMessage = Invoke-ClaudeCodeUpdate
-if ($remain.Count -eq 0) {
-    $alertMsg = '803호 정리가 완료되었습니다.'
-    if ($fail -gt 0) { $alertMsg += ("`r`n(일부 작업 실패: {0}건)" -f $fail) }
-    Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage"
-} else {
     $alertMsg = ("803호 정리가 완료되었으나, 아직 {0}개 항목이 남아 있습니다.`r`nPC를 재시작한 뒤 다시 실행해 보세요." -f $remain.Count)
-    Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage" -Warning
 }
+Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage" -Warning:($remain.Count -gt 0)
