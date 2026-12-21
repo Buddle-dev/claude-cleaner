@@ -19,7 +19,7 @@ exit /b
 <#
   교육장 PC 클렌징 도구 - 메인 스크립트
   - 더블클릭용 AutoCleanup.bat 에서 호출됩니다. 사전 설정 없이 바로 실행됩니다.
-  - 흐름: 대상 검색 -> 목록 표시 -> 바로 삭제 (확인 질문 없음) -> 재검사로 검증
+  - 흐름: 대상 검색 -> 목록 표시 -> 바로 삭제 (확인 질문 없음) -> 재검사로 검증 -> Claude Code CLI 업데이트
   - Windows PowerShell 5.1 기준으로 작성 (PowerShell 7 에서도 동작)
 
   옵션
@@ -1317,6 +1317,91 @@ function Invoke-KnownFolderCheck {
     }
 }
 
+# ---------------------------------------------------------------- Claude Code CLI 업데이트
+function Get-ClaudeCodeCli {
+    # npm의 PowerShell 스크립트 대신 Windows용 실행 파일 또는 cmd 런처를 사용한다.
+    $cli = Get-Command -Name claude -CommandType Application -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -in @('claude.exe', 'claude.cmd') -and $_.Path -notmatch 'AnthropicClaude|\\WindowsApps\\Claude_' } |
+        Select-Object -First 1
+    if ($cli) { return $cli.Path }
+
+    # 설치 직후에는 현재 프로세스의 PATH에 반영되지 않았을 수 있다.
+    foreach ($path in @("$env:USERPROFILE\.local\bin\claude.exe", "$env:APPDATA\npm\claude.cmd")) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+    }
+}
+
+function Invoke-ClaudeCodeCommand {
+    param([string]$Cli, [ValidateSet('--version', 'update')][string]$Argument)
+
+    $process = New-Object System.Diagnostics.Process
+    try {
+        $info = $process.StartInfo
+        $info.WorkingDirectory = $DataDir
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        if ($Cli.EndsWith('.cmd', [StringComparison]::OrdinalIgnoreCase)) {
+            $info.FileName = $env:ComSpec
+            $info.EnvironmentVariables['CLEANUP_CLAUDE_CMD'] = $Cli
+            $info.Arguments = '/d /v:off /s /c ""%CLEANUP_CLAUDE_CMD%" ' + $Argument + '"'
+        } else {
+            $info.FileName = $Cli
+            $info.Arguments = $Argument
+        }
+
+        [void]$process.Start()
+        $process.StandardInput.Close()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $timeout = if ($Argument -eq 'update') { 180000 } else { 15000 }
+        if (-not $process.WaitForExit($timeout)) {
+            # npm 런처의 자식 프로세스까지 종료한다.
+            & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F 2>$null | Out-Null
+            throw "claude $Argument 시간 초과"
+        }
+        if (-not $stdout.Wait(3000) -or -not $stderr.Wait(3000)) {
+            throw "claude $Argument 출력 대기 시간 초과"
+        }
+        $output = $stdout.Result.Trim()
+        $errorText = $stderr.Result.Trim()
+        if ($process.ExitCode -ne 0) {
+            throw ("claude {0} 실패 (종료 코드 {1}) {2} {3}" -f $Argument, $process.ExitCode, $errorText, $output)
+        }
+        if ($errorText) { Write-Log $errorText 'WARN' }
+        if ($Argument -eq '--version' -and $output -notmatch '^\d+\.\d+\.\d+') {
+            throw 'Claude Code CLI 버전을 확인할 수 없습니다.'
+        }
+        return $output
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Invoke-ClaudeCodeUpdate {
+    try {
+        $cli = Get-ClaudeCodeCli
+        if (-not $cli) {
+            Write-Log 'Claude Code CLI를 찾지 못해 업데이트를 건너뜁니다.'
+            return 'Claude Code CLI 미설치 또는 경로 확인 필요'
+        }
+        Write-Log ('Claude Code CLI 업데이트 확인: ' + $cli) 'TITLE'
+        $before = Invoke-ClaudeCodeCommand -Cli $cli -Argument '--version'
+        Write-Log ('업데이트 전: ' + $before)
+        $result = Invoke-ClaudeCodeCommand -Cli $cli -Argument 'update'
+        if ($result) { Write-Log $result }
+        $after = Invoke-ClaudeCodeCommand -Cli $cli -Argument '--version'
+        Write-Log ('업데이트 후: ' + $after) 'OK'
+        if ($before -eq $after) { return "Claude Code 버전 유지: $after" }
+        return "Claude Code 업데이트: $before → $after"
+    } catch {
+        Write-Log ('Claude Code 업데이트 확인 실패: ' + $_.Exception.Message) 'WARN'
+        return 'Claude Code 업데이트 확인 실패 (로그 참조)'
+    }
+}
+
 # ---------------------------------------------------------------- 실행
 
 $Profiles  = @(Get-TargetProfiles)
@@ -1341,9 +1426,13 @@ Write-Host ''
 Write-Log '정리 대상을 찾는 중입니다... (잠시 걸릴 수 있습니다)' 'TITLE'
 $actions = @(Get-AllActions)
 
+if ($Preview) { Write-Log '일반 실행에서는 정리 후 설치된 Claude Code CLI의 업데이트를 확인합니다.' }
 if ($actions.Count -eq 0) {
     Write-Log '정리할 항목이 없습니다. 이미 깨끗한 상태입니다.' 'OK'
-    if (-not $Preview) { Show-CleanupAlert -Message '803호 정리가 완료되었습니다. (이미 깨끗한 상태입니다.)' }
+    if (-not $Preview) {
+        $updateMessage = Invoke-ClaudeCodeUpdate
+        Show-CleanupAlert -Message "803호 정리가 완료되었습니다. (이미 깨끗한 상태입니다.)`r`n$updateMessage"
+    }
     return
 }
 
@@ -1428,12 +1517,13 @@ Write-Host ''
 Write-Log '종료 전 Windows 기본 폴더 점검' 'TITLE'
 Invoke-KnownFolderCheck -When '정리 후'
 
-# ---- 7) 완료 알림 창
+# ---- 7) 정리 결과와 별도로 CLI 업데이트 결과를 알림 창에 표시
+$updateMessage = Invoke-ClaudeCodeUpdate
 if ($remain.Count -eq 0) {
     $alertMsg = '803호 정리가 완료되었습니다.'
     if ($fail -gt 0) { $alertMsg += ("`r`n(일부 작업 실패: {0}건)" -f $fail) }
-    Show-CleanupAlert -Message $alertMsg
+    Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage"
 } else {
     $alertMsg = ("803호 정리가 완료되었으나, 아직 {0}개 항목이 남아 있습니다.`r`nPC를 재시작한 뒤 다시 실행해 보세요." -f $remain.Count)
-    Show-CleanupAlert -Message $alertMsg -Warning
+    Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage" -Warning
 }
