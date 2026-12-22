@@ -49,7 +49,7 @@ $KeepProcesses = @(
     # 'AnyDesk'
 )
 # 이상이 없을 때 PC 를 끄기 전에 취소할 수 있는 시간(초)
-$ShutdownWaitSeconds = 20
+$ShutdownWaitSeconds = 10
 # ======================================================================
 
 # 이 도구 파일 위치 (AutoCleanup_Shutdown.bat 이 CLEANUP_SELF 로 알려줌). 이 파일 자체는 지우지 않음
