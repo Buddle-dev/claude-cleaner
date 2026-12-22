@@ -165,9 +165,9 @@ function Get-ShutdownBlockers {
     }
 }
 
-# 10초 뒤 종료를 예약한다. 그 사이에 bat 파일이 자기 자신을 지우고 창을 닫는다.
+# 3초 뒤 종료를 예약한다. 그 사이에 bat 파일이 자기 자신을 지우고 창을 닫는다.
 function Start-PcShutdown {
-    $out = & "$env:SystemRoot\System32\shutdown.exe" /s /t 10 2>&1 | Out-String
+    $out = & "$env:SystemRoot\System32\shutdown.exe" /s /t 3 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw ('shutdown 종료 코드 {0} {1}' -f $LASTEXITCODE, $out.Trim()) }
 }
 
