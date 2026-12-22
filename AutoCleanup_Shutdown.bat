@@ -16,8 +16,9 @@ if "%CLEANUP_EXIT%"=="77" goto poweroff
 rem Finished: delete this batch file itself and close the window.
 (goto) 2>nul & del /f /q "%~f0" & exit
 :poweroff
-rem Delete this batch file first, then shut down right away.
-(goto) 2>nul & del /f /q "%~f0" & "%SystemRoot%\System32\shutdown.exe" /s /f /t 0 || (echo Shutdown failed. Please turn off this PC manually. & pause) & exit
+rem Delete this batch file (one retry after a second), and shut down only once it is really gone.
+rem Keep this on one line: cmd can no longer read this file after deleting it.
+(goto) 2>nul & del /f /q "%~f0" & (if exist "%~f0" (ping -n 2 127.0.0.1 >nul & del /f /q "%~f0")) & (if exist "%~f0" (echo This batch file could not be deleted, so the PC was not shut down. & echo Please delete the file and turn off this PC manually. & pause) else ("%SystemRoot%\System32\shutdown.exe" /s /f /t 0 || (echo Shutdown failed. Please turn off this PC manually. & pause))) & exit
 :waitkey
 echo.
 pause
