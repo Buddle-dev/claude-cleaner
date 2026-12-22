@@ -9,9 +9,15 @@ set "CLEANUP_SELF=%~f0"
 set "CLEANUP_ARGS="
 if /i "%~1"=="preview" set "CLEANUP_ARGS=-Preview"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create([IO.File]::ReadAllText($env:CLEANUP_SELF, [Text.Encoding]::UTF8))) %CLEANUP_ARGS%"
+set "CLEANUP_EXIT=%errorlevel%"
 if /i "%~1"=="preview" goto waitkey
+rem Exit code 77 = no problems and not cancelled: shut down (see $ShutdownExitCode below).
+if "%CLEANUP_EXIT%"=="77" goto poweroff
 rem Finished: delete this batch file itself and close the window.
 (goto) 2>nul & del /f /q "%~f0" & exit
+:poweroff
+rem Delete this batch file first, then shut down right away.
+(goto) 2>nul & del /f /q "%~f0" & "%SystemRoot%\System32\shutdown.exe" /s /f /t 0 || (echo Shutdown failed. Please turn off this PC manually. & pause) & exit
 :waitkey
 echo.
 pause
@@ -51,6 +57,9 @@ $KeepProcesses = @(
 # 이상이 없을 때 PC 를 끄기 전에 취소할 수 있는 시간(초)
 $ShutdownWaitSeconds = 10
 # ======================================================================
+
+# 이 종료 코드로 끝나면 맨 위 bat 부분이 자기 파일을 지운 뒤 PC 를 끈다 (bat 부분의 77 과 같아야 함)
+$ShutdownExitCode = 77
 
 # 이 도구 파일 위치 (AutoCleanup_Shutdown.bat 이 CLEANUP_SELF 로 알려줌). 이 파일 자체는 지우지 않음
 $SelfPath = $env:CLEANUP_SELF
@@ -163,12 +172,6 @@ function Get-ShutdownBlockers {
     foreach ($st in (Get-KnownFolderStatus)) {
         if (-not $st.Exists) { '{0} 폴더 없음' -f $st.Def.Name }
     }
-}
-
-# 3초 뒤 종료를 예약한다. 그 사이에 bat 파일이 자기 자신을 지우고 창을 닫는다.
-function Start-PcShutdown {
-    $out = & "$env:SystemRoot\System32\shutdown.exe" /s /t 3 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { throw ('shutdown 종료 코드 {0} {1}' -f $LASTEXITCODE, $out.Trim()) }
 }
 
 function New-Action {
@@ -1644,14 +1647,13 @@ if ($blockers.Count -gt 0) {
     Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage`r`n`r`n확인이 필요해 PC를 끄지 않았습니다.`r`n- $($blockers -join "`r`n- ")" -Warning
     return
 }
+$shutdown = $false
 try {
-    if (Show-ShutdownCountdown -Message "$alertMsg`r`n$updateMessage" -Seconds $ShutdownWaitSeconds) {
-        Write-Log '이상이 없어 PC 를 종료합니다.' 'OK'
-        Start-PcShutdown
-    } else {
-        Write-Log '사용자가 PC 종료를 취소했습니다.' 'WARN'
-    }
+    $shutdown = Show-ShutdownCountdown -Message "$alertMsg`r`n$updateMessage" -Seconds $ShutdownWaitSeconds
+    if ($shutdown) { Write-Log '이상이 없어 PC 를 종료합니다.' 'OK' }
+    else { Write-Log '사용자가 PC 종료를 취소했습니다.' 'WARN' }
 } catch {
-    Write-Log ('PC 종료 실패: ' + $_.Exception.Message) 'ERROR'
+    Write-Log ('PC 종료 창 표시 실패: ' + $_.Exception.Message) 'ERROR'
     Show-CleanupAlert -Message "$alertMsg`r`n$updateMessage`r`n`r`nPC를 자동으로 끄지 못했습니다. 직접 종료해 주세요." -Warning
 }
+if ($shutdown) { exit $ShutdownExitCode }
