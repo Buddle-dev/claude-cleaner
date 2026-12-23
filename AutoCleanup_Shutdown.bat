@@ -27,7 +27,7 @@ exit /b
 <#
   교육장 PC 클렌징 도구 - 메인 스크립트
   - 더블클릭용 AutoCleanup_Shutdown.bat 에서 호출됩니다. 사전 설정 없이 바로 실행됩니다.
-  - 흐름: 프로그램 종료 -> Claude 계정 정리 -> CLI 업데이트와 나머지 정리 병렬 실행 -> 이상 없으면 PC 종료
+  - 흐름: 프로그램 종료 -> Claude 계정 정리 -> 파일 및 시작프로그램 정리 -> 검증 -> CLI 업데이트 -> 이상 없으면 PC 종료
   - AutoCleanup.bat 에 "이상 없으면 PC 종료" 만 더한 버전입니다. 정리 기능을 고칠 때는 두 파일을 함께 고치세요.
   - Windows PowerShell 5.1 기준으로 작성 (PowerShell 7 에서도 동작)
 
@@ -544,7 +544,7 @@ function Get-ClaudeAccountActions {
 function Get-ClaudeProjectActions {
     param([string[]]$Profiles, [string]$ToolRoot)
     $actions = New-Object System.Collections.Generic.List[object]
-    # 동시에 실행되는 claude update가 설치 파일을 교체하는 임시 폴더는 열지 않는다.
+    # Claude Code 업데이트 임시 폴더는 프로젝트 검색에서 제외한다.
     $scanExclude = @($ToolRoot, (Join-Path $env:USERPROFILE '.cache\claude\staging'))
     # 프로젝트 폴더의 .mcp.json / .claude\ / CLAUDE.md (사용자 폴더 + C:\ 아래 폴더)
     $roots = @()
@@ -1554,7 +1554,7 @@ function Wait-ClaudeCodeCommand {
     $process = $Command.Process
     $argument = $Command.Argument
     try {
-        # 다른 정리 작업과 겹친 시간과 재시도 대기를 모두 포함한다.
+        # 업데이트 제한 시간에는 재시도 대기도 포함한다.
         $timeout = if ($argument -eq 'update') { $script:ClaudeUpdateTimeoutMs } else { 15000 }
         $remaining = [Math]::Max(0L, $timeout - $Command.Timer.ElapsedMilliseconds)
         if (-not $process.WaitForExit([int]$remaining)) {
@@ -1700,7 +1700,7 @@ Write-Host ''
 # ---- 1) 미리보기에서는 전체 목록만 표시한다.
 $procActions = @(Get-ProcessActions)
 if ($Preview) {
-    Write-Log '미리보기: 일반 실행 시 Claude 계정 정리 후 CLI 업데이트와 나머지 정리를 동시에 진행합니다.'
+    Write-Log '미리보기: 일반 실행 시 계정, 파일, 시작프로그램 정리와 검증을 마친 뒤 Claude Code를 업데이트합니다.'
     $actions = $procActions + @(Get-CleanupActions -ClaudeAccount) + @(Get-CleanupActions)
     Show-CleanupActions $actions
     Write-Log '미리보기 모드: 삭제, 업데이트, PC 종료를 실행하지 않았습니다.' 'WARN'
@@ -1730,9 +1730,7 @@ Invoke-CleanupActions $accountActions $counts
 $remain = @(Get-CleanupActions -ClaudeAccount -Quiet)
 $accountChecked = $null -ne $remain   # 검사가 오류로 중단되면 $null 로 남는다
 
-# ---- 4) CLI 업데이트 중 프로젝트 검색, 파일 및 시작프로그램 정리, 재검사를 진행한다.
-$cleanupDone = $false
-$update = Start-ClaudeCodeUpdate
+# ---- 4) 프로젝트, 파일 및 시작프로그램을 정리하고 다시 검사한다.
 try {
     Write-Log '프로젝트와 나머지 정리 대상을 찾는 중입니다.' 'TITLE'
     $actions = @(Get-CleanupActions)
@@ -1742,14 +1740,20 @@ try {
     Write-Log '검증: 다시 검사하는 중...' 'TITLE'
     $remain += @(Get-CleanupActions -Quiet | Where-Object { $_.Kind -ne 'ClearClipboard' })
 
-    Write-Log '종료 전 Windows 기본 폴더 점검' 'TITLE'
+    Write-Log '정리 후 Windows 기본 폴더 점검' 'TITLE'
     Invoke-KnownFolderCheck -When '정리 후'
     $cleanupDone = $accountChecked
-} finally {
-    $updateMessage = Complete-ClaudeCodeUpdate $update
+} catch {
+    Write-Log ('정리 또는 검증 중단: ' + $_.Exception.Message) 'ERROR'
+    Show-CleanupAlert -Message '정리 또는 검증이 중단되어 Claude Code 업데이트를 건너뛰었습니다. 로그를 확인해 주세요.' -Warning
+    return
 }
 
-# ---- 5) 두 작업의 결과를 함께 표시한다.
+# ---- 5) 정리와 검증을 마친 뒤 Claude Code를 업데이트한다.
+$update = Start-ClaudeCodeUpdate
+$updateMessage = Complete-ClaudeCodeUpdate $update
+
+# ---- 6) 정리와 업데이트 결과를 함께 표시한다.
 Write-Host ''
 Write-Log ('결과: 성공 {0} / 실패 {1}' -f $counts.Ok, $counts.Fail) 'TITLE'
 if ($remain.Count -eq 0) {
@@ -1763,7 +1767,7 @@ if ($remain.Count -eq 0) {
     $alertMsg = ("803호 정리가 완료되었으나, 아직 {0}개 항목이 남아 있습니다.`r`nPC를 재시작한 뒤 다시 실행해 보세요." -f $remain.Count)
 }
 
-# ---- 6) 이상이 없을 때만 PC 를 끈다.
+# ---- 7) 이상이 없을 때만 PC 를 끈다.
 $blockers = @(Get-ShutdownBlockers -CleanupDone $cleanupDone -FailCount $counts.Fail -RemainCount $remain.Count -UpdateOk ([bool]$update.Ok) -UpdateMessage $updateMessage)
 if ($blockers.Count -gt 0) {
     Write-Log ('이상이 있어 PC 를 끄지 않습니다: ' + ($blockers -join ' / ')) 'WARN'
