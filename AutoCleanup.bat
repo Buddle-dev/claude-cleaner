@@ -468,7 +468,8 @@ function Get-ClaudeAccountActions {
 function Get-ClaudeProjectActions {
     param([string[]]$Profiles, [string]$ToolRoot)
     $actions = New-Object System.Collections.Generic.List[object]
-    $scanExclude = @($ToolRoot)
+    # 동시에 실행되는 claude update가 설치 파일을 교체하는 임시 폴더는 열지 않는다.
+    $scanExclude = @($ToolRoot, (Join-Path $env:USERPROFILE '.cache\claude\staging'))
     # 프로젝트 폴더의 .mcp.json / .claude\ / CLAUDE.md (사용자 폴더 + C:\ 아래 폴더)
     $roots = @()
     foreach ($set in (Get-ClaudeCodeConfigSets -Profiles $Profiles)) {
@@ -1416,6 +1417,8 @@ function Invoke-KnownFolderCheck {
 }
 
 # ---------------------------------------------------------------- Claude Code CLI 업데이트
+$script:ClaudeUpdateTimeoutMs = 180000
+
 function Get-ClaudeCodeCli {
     # npm의 PowerShell 스크립트 대신 Windows용 실행 파일 또는 cmd 런처를 사용한다.
     $cli = Get-Command -Name claude -CommandType Application -All -ErrorAction SilentlyContinue |
@@ -1430,7 +1433,11 @@ function Get-ClaudeCodeCli {
 }
 
 function Start-ClaudeCodeCommand {
-    param([string]$Cli, [ValidateSet('--version', 'update')][string]$Argument)
+    param(
+        [string]$Cli,
+        [ValidateSet('--version', 'update')][string]$Argument,
+        [Diagnostics.Stopwatch]$Timer
+    )
 
     $process = New-Object System.Diagnostics.Process
     try {
@@ -1451,11 +1458,11 @@ function Start-ClaudeCodeCommand {
         }
 
         [void]$process.Start()
-        $timer = [Diagnostics.Stopwatch]::StartNew()
+        if (-not $Timer) { $Timer = [Diagnostics.Stopwatch]::StartNew() }
         $process.StandardInput.Close()
         return [pscustomobject]@{
             Process = $process
-            Timer = $timer
+            Timer = $Timer
             Argument = $Argument
             Stdout = $process.StandardOutput.ReadToEndAsync()
             Stderr = $process.StandardError.ReadToEndAsync()
@@ -1471,8 +1478,8 @@ function Wait-ClaudeCodeCommand {
     $process = $Command.Process
     $argument = $Command.Argument
     try {
-        # 다른 정리 작업과 겹친 시간도 제한 시간에 포함한다.
-        $timeout = if ($argument -eq 'update') { 180000 } else { 15000 }
+        # 다른 정리 작업과 겹친 시간과 재시도 대기를 모두 포함한다.
+        $timeout = if ($argument -eq 'update') { $script:ClaudeUpdateTimeoutMs } else { 15000 }
         $remaining = [Math]::Max(0L, $timeout - $Command.Timer.ElapsedMilliseconds)
         if (-not $process.WaitForExit([int]$remaining)) {
             # npm 런처의 자식 프로세스까지 종료한다.
@@ -1522,7 +1529,25 @@ function Complete-ClaudeCodeUpdate {
     if ($Update.Message) { return $Update.Message }
     try {
         if (-not $Update.Command.Process.HasExited) { Write-Log 'Claude Code 업데이트 완료를 기다리는 중입니다.' }
-        $result = Wait-ClaudeCodeCommand $Update.Command
+        $command = $Update.Command
+        $retryDelays = @(3, 8)
+        for ($retry = 0; ; $retry++) {
+            try {
+                $result = Wait-ClaudeCodeCommand $command
+                break
+            } catch {
+                # 이전 프로세스가 종료된 뒤 파일 잠금 오류에 한해서만 업데이트를 다시 실행한다.
+                $reason = $_.Exception.Message
+                if ($reason -notmatch '\bEBUSY\b' -or $retry -ge $retryDelays.Count) { throw }
+                $delay = $retryDelays[$retry]
+                if ($command.Timer.ElapsedMilliseconds + $delay * 1000 -ge $script:ClaudeUpdateTimeoutMs) { throw }
+                Write-Log $reason 'WARN'
+                Write-Log ('Claude Code 업데이트 파일이 사용 중입니다. {0}초 후 재시도합니다 ({1}/{2}).' -f $delay, ($retry + 1), $retryDelays.Count) 'WARN'
+                Start-Sleep -Seconds $delay
+                if ($command.Timer.ElapsedMilliseconds -ge $script:ClaudeUpdateTimeoutMs) { throw }
+                $command = Start-ClaudeCodeCommand $Update.Cli 'update' -Timer $command.Timer
+            }
+        }
         if ($result) { Write-Log $result }
         $after = Wait-ClaudeCodeCommand (Start-ClaudeCodeCommand $Update.Cli '--version')
         Write-Log ('업데이트 후: ' + $after) 'OK'
@@ -1530,6 +1555,9 @@ function Complete-ClaudeCodeUpdate {
         return "Claude Code 업데이트: $($Update.Before) → $after"
     } catch {
         Write-Log ('Claude Code 업데이트 확인 실패: ' + $_.Exception.Message) 'WARN'
+        if ($_.Exception.Message -match '\bEBUSY\b') {
+            return 'Claude Code 업데이트 파일이 사용 중입니다. 잠시 후 터미널에서 claude update를 실행해 주세요.'
+        }
         return 'Claude Code 업데이트 확인 실패 (로그 참조)'
     }
 }
