@@ -57,6 +57,8 @@ $KeepProcesses = @(
 )
 # 이상이 없을 때 PC 를 끄기 전에 취소할 수 있는 시간(초)
 $ShutdownWaitSeconds = 10
+# 그 시간 동안 이 콘솔 창에 크리스마스 트리와 눈을 그린다 ($false 로 바꾸면 그리지 않음)
+$ShutdownSnowScene = $true
 # ======================================================================
 
 # 이 종료 코드로 끝나면 맨 위 bat 부분이 자기 파일을 지운 뒤 PC 를 끈다 (bat 부분의 77 과 같아야 함)
@@ -113,6 +115,219 @@ function Show-CleanupAlert {
     }
 }
 
+# ---------------------------------------------------------------- 종료 대기 화면 (트리와 눈)
+# 꾸밈용이다. 여기서 무엇이 실패해도 정리 결과와 PC 종료 흐름은 달라지지 않아야 한다.
+
+# 콘솔 한 칸을 그리는 명령. Y 는 장면 안에서의 줄 번호 (0 = 맨 윗줄)
+function New-SnowOp {
+    param([int]$X, [int]$Y, [string]$Ch, [string]$Color)
+    @{ X = $X; Y = $Y; Ch = $Ch; Color = $Color }
+}
+
+# 장면 만들기: 가운데 아래에 트리를 세우고 눈송이를 흩어 놓는다. 화면이 너무 작으면 $null
+function New-SnowScene {
+    param([int]$Width, [int]$Height, [int]$Seed = [Environment]::TickCount)
+    if ($Width -lt 20 -or $Height -lt 6) { return $null }
+    $rng = New-Object System.Random($Seed)
+    $scene = @{
+        Width = $Width; Height = $Height; Rng = $rng
+        Cells = @{}                                           # 고정된 칸 (트리, 바닥에 쌓인 눈). 키 = Y * Width + X
+        Lights = New-Object System.Collections.ArrayList      # 반짝이는 장식의 키
+        Flakes = New-Object System.Collections.ArrayList      # 떨어지는 눈송이
+        Target = [Math]::Max(8, [int]($Width * $Height / 40)) # 화면에 떠 있을 눈송이 수
+        InitialOps = New-Object System.Collections.ArrayList
+    }
+
+    # 트리: 맨 아랫줄(Height - 1)은 눈이 쌓이는 바닥이라 그 위에 세운다. 숫자는 각 줄의 반폭
+    $rows = @(); $trunk = 0
+    if ($Height -ge 18 -and $Width -ge 40) { $rows = @(1, 2, 3, 2, 3, 4, 5, 3, 4, 5, 6, 7); $trunk = 2 }
+    elseif ($Height -ge 10) { $rows = @(1, 2, 3, 4, 5); $trunk = 1 }
+    if ($rows.Count -gt 0) {
+        $cx = [int][Math]::Floor($Width / 2)
+        $y = $Height - 1 - $trunk - $rows.Count - 1
+        $scene.Cells[$y * $Width + $cx] = @{ Ch = '*'; Color = 'Yellow' }
+        $scene.Star = $y * $Width + $cx
+        foreach ($half in $rows) {
+            $y++
+            for ($x = $cx - $half; $x -le $cx + $half; $x++) {
+                $key = $y * $Width + $x
+                if ($rng.Next(6) -eq 0) {
+                    $scene.Cells[$key] = @{ Ch = 'o'; Color = 'Red' }
+                    [void]$scene.Lights.Add($key)
+                } else {
+                    $color = 'Green'
+                    if ((($x + $y) % 3) -eq 0) { $color = 'DarkGreen' }
+                    $scene.Cells[$key] = @{ Ch = '*'; Color = $color }
+                }
+            }
+        }
+        for ($i = 0; $i -lt $trunk; $i++) {
+            $y++
+            for ($x = $cx - 1; $x -le $cx + 1; $x++) { $scene.Cells[$y * $Width + $x] = @{ Ch = '#'; Color = 'DarkYellow' } }
+        }
+    }
+    foreach ($key in $scene.Cells.Keys) {
+        $cell = $scene.Cells[$key]
+        [void]$scene.InitialOps.Add((New-SnowOp -X ($key % $Width) -Y ([int][Math]::Floor($key / $Width)) -Ch $cell.Ch -Color $cell.Color))
+    }
+
+    # 처음부터 눈이 내리고 있도록 화면 전체에 흩어 놓는다 (첫 Step-SnowScene 에서 그려진다)
+    for ($i = 0; $i -lt $scene.Target; $i++) {
+        [void]$scene.Flakes.Add((New-SnowFlake -Scene $scene -Y ($rng.NextDouble() * ($Height - 1))))
+    }
+    return $scene
+}
+
+# 눈송이 하나. 흰 점은 가까운 눈(빠름), 회색 점은 먼 눈(느림)
+function New-SnowFlake {
+    param($Scene, [double]$Y = 0)
+    $far = $Scene.Rng.Next(3) -eq 0
+    $color = 'White'; $speed = 0.4 + $Scene.Rng.NextDouble() * 0.35
+    if ($far) { $color = 'Gray'; $speed = 0.2 + $Scene.Rng.NextDouble() * 0.15 }
+    @{ X = $Scene.Rng.Next($Scene.Width); Y = $Y; Row = -1; Speed = $speed; Color = $color }
+}
+
+# 한 프레임 진행. 바뀐 칸만 그리는 명령 목록을 돌려준다 (지우기 -> 장식 -> 눈송이 순서)
+function Step-SnowScene {
+    param($Scene)
+    $width = $Scene.Width; $ground = $Scene.Height - 1; $rng = $Scene.Rng
+    $erase = New-Object System.Collections.ArrayList
+    $draw = New-Object System.Collections.ArrayList
+    $alive = New-Object System.Collections.ArrayList
+
+    foreach ($flake in $Scene.Flakes) {
+        $flake.Y += $flake.Speed
+        $row = [int][Math]::Floor($flake.Y)
+        if ($row -eq $flake.Row) { [void]$alive.Add($flake); continue }
+
+        # 지나온 칸은 원래 모습(트리나 쌓인 눈, 없으면 빈칸)으로 되돌린다
+        if ($flake.Row -ge 0) {
+            $cell = $Scene.Cells[$flake.Row * $width + $flake.X]
+            if ($cell) { [void]$erase.Add((New-SnowOp -X $flake.X -Y $flake.Row -Ch $cell.Ch -Color $cell.Color)) }
+            else { [void]$erase.Add((New-SnowOp -X $flake.X -Y $flake.Row -Ch ' ' -Color 'White')) }
+        }
+        if ($rng.Next(4) -eq 0) { $flake.X = ($flake.X + $rng.Next(2) * 2 - 1 + $width) % $width }   # 바람에 좌우로 한 칸
+        if ($row -ge $ground) {
+            # 바닥에 닿으면 그 자리에 쌓인다
+            $Scene.Cells[$ground * $width + $flake.X] = @{ Ch = '.'; Color = 'White' }
+            [void]$draw.Add((New-SnowOp -X $flake.X -Y $ground -Ch '.' -Color 'White'))
+            continue
+        }
+        $flake.Row = $row
+        [void]$draw.Add((New-SnowOp -X $flake.X -Y $row -Ch '.' -Color $flake.Color))
+        [void]$alive.Add($flake)
+    }
+
+    # 떨어진 만큼 위에서 새로 내린다
+    $spawn = $Scene.Target * 0.45 / $Scene.Height
+    $count = [int][Math]::Floor($spawn)
+    if ($rng.NextDouble() -lt ($spawn - $count)) { $count++ }
+    for ($i = 0; $i -lt $count -and $alive.Count -lt $Scene.Target * 2; $i++) {
+        $flake = New-SnowFlake -Scene $Scene
+        $flake.Row = 0
+        [void]$draw.Add((New-SnowOp -X $flake.X -Y 0 -Ch '.' -Color $flake.Color))
+        [void]$alive.Add($flake)
+    }
+    $Scene.Flakes = $alive
+
+    # 눈송이가 머물러 있는 칸은 지우거나 장식으로 덮지 않는다 (제자리에 있는 눈송이는 다시 그려지지 않으므로)
+    $occupied = @{}
+    foreach ($flake in $alive) { $occupied[$flake.Row * $width + $flake.X] = $true }
+    $erase = @($erase | Where-Object { -not $occupied[$_.Y * $width + $_.X] })
+
+    # 장식 두 개의 색을 바꾸고 별을 깜빡인다
+    $twinkle = New-Object System.Collections.ArrayList
+    $palette = @('Red', 'Yellow', 'Cyan', 'Magenta')
+    for ($i = 0; $i -lt 2 -and $Scene.Lights.Count -gt 0; $i++) {
+        $key = $Scene.Lights[$rng.Next($Scene.Lights.Count)]
+        $Scene.Cells[$key].Color = $palette[$rng.Next($palette.Count)]
+        if ($occupied[$key]) { continue }   # 눈송이가 지나간 뒤 새 색으로 그려진다
+        [void]$twinkle.Add((New-SnowOp -X ($key % $width) -Y ([int][Math]::Floor($key / $width)) -Ch 'o' -Color $Scene.Cells[$key].Color))
+    }
+    if ($null -ne $Scene.Star -and $rng.Next(3) -eq 0) {
+        $star = $Scene.Cells[$Scene.Star]
+        if ($star.Color -eq 'Yellow') { $star.Color = 'White' } else { $star.Color = 'Yellow' }
+        if (-not $occupied[$Scene.Star]) { [void]$twinkle.Add((New-SnowOp -X ($Scene.Star % $width) -Y ([int][Math]::Floor($Scene.Star / $width)) -Ch '*' -Color $star.Color)) }
+    }
+    return @($erase) + @($twinkle) + @($draw)
+}
+
+# 명령 목록을 콘솔에 그린다. Top = 장면 맨 윗줄의 콘솔 버퍼 줄 번호
+function Write-SnowOps {
+    param($Ops, [int]$Top)
+    foreach ($op in $Ops) {
+        [Console]::SetCursorPosition($op.X, $Top + $op.Y)
+        [Console]::ForegroundColor = $op.Color
+        [Console]::Write($op.Ch)
+    }
+}
+
+# 장면을 별도 스레드에서 돌리기 시작한다. 그리지 않기로 했거나 그릴 수 없으면 $null
+#   - 별도 스레드인 이유: 콘솔 글자를 마우스로 선택하면(빠른 편집) 콘솔 쓰기가 멈춘다.
+#     카운트다운 창과 같은 스레드에서 그리면 그때 카운트다운까지 멈춰 PC 가 꺼지지 않는다.
+function Start-SnowScene {
+    if (-not $ShutdownSnowScene) { return $null }
+    try {
+        if ([Console]::IsOutputRedirected) { return $null }
+        # 마지막 칸에 쓰면 줄이 넘어가므로 오른쪽 한 칸과 맨 아랫줄(커서 자리)은 비워 둔다
+        $width = [Console]::WindowWidth - 1
+        $height = [Console]::WindowHeight - 1
+        if ($width -lt 20 -or $height -lt 6) { return $null }
+
+        # 지금까지의 로그는 위로 밀어 올리고(지우지 않음) 빈 화면 한 장을 확보한다
+        $color = [Console]::ForegroundColor
+        [Console]::Write("`r`n" * $height)
+        $top = [Math]::Max(0, [Console]::CursorTop - $height)
+        [Console]::CursorVisible = $false
+
+        $sync = [hashtable]::Synchronized(@{ Stop = $false; Error = $null })
+        # param 은 스크립트 맨 앞에 와야 하므로 함수 정의보다 먼저 적는다
+        $script = 'param($Sync, $Width, $Height, $Top, $FrameMs)' + "`r`n"
+        foreach ($name in 'New-SnowOp', 'New-SnowFlake', 'New-SnowScene', 'Step-SnowScene', 'Write-SnowOps') {
+            $script += "function $name {" + (Get-Command -Name $name -CommandType Function).Definition + "}`r`n"
+        }
+        $script += {
+            try {
+                $scene = New-SnowScene -Width $Width -Height $Height
+                if (-not $scene) { return }
+                Write-SnowOps -Ops $scene.InitialOps -Top $Top
+                while (-not $Sync.Stop) {
+                    # 창 크기가 바뀌면 좌표가 어긋나므로 그만 그린다
+                    if (([Console]::WindowWidth - 1) -ne $Width -or ([Console]::WindowHeight - 1) -ne $Height) { break }
+                    Write-SnowOps -Ops (Step-SnowScene -Scene $scene) -Top $Top
+                    Start-Sleep -Milliseconds $FrameMs
+                }
+            } catch {
+                $Sync.Error = $_.Exception.Message
+            }
+        }.ToString()
+
+        $ps = [PowerShell]::Create()
+        [void]$ps.AddScript($script).AddArgument($sync).AddArgument($width).AddArgument($height).AddArgument($top).AddArgument(120)
+        return @{ PowerShell = $ps; Async = $ps.BeginInvoke(); Sync = $sync; Top = $top; Height = $height; Color = $color }
+    } catch {
+        try { [Console]::CursorVisible = $true } catch {}
+        return $null
+    }
+}
+
+# 장면을 멈추고 커서를 장면 아래로 내려 이어지는 로그가 그림을 덮지 않게 한다
+function Stop-SnowScene {
+    param($Handle)
+    if (-not $Handle) { return }
+    try {
+        $Handle.Sync.Stop = $true
+        # 콘솔이 멈춰 있어 스레드가 끝나지 않으면 기다리지 않고 넘어간다 (종료가 먼저다)
+        if (-not $Handle.Async.AsyncWaitHandle.WaitOne(1500)) { return }
+        try { [void]$Handle.PowerShell.EndInvoke($Handle.Async) } catch {}
+        $Handle.PowerShell.Dispose()
+        [Console]::ForegroundColor = $Handle.Color
+        [Console]::SetCursorPosition(0, $Handle.Top + $Handle.Height)
+        [Console]::CursorVisible = $true
+        if ($Handle.Sync.Error) { Write-Log ('종료 대기 화면(트리와 눈) 표시 중 오류: ' + $Handle.Sync.Error) 'WARN' }
+    } catch {}
+}
+
 # 종료 전 카운트다운 창. 시간이 지나거나 [지금 종료] 를 누르면 $true, [종료 취소] 를 누르거나 창을 닫으면 $false
 function Show-ShutdownCountdown {
     param([string]$Message, [int]$Seconds, [string]$Title = 'CLEAN 803호')
@@ -120,6 +335,7 @@ function Show-ShutdownCountdown {
     Add-Type -AssemblyName System.Drawing -ErrorAction Stop
     $form = New-Object System.Windows.Forms.Form
     $timer = New-Object System.Windows.Forms.Timer
+    $snow = $null
     try {
         $form.Text = $Title
         $form.TopMost = $true
@@ -156,8 +372,10 @@ function Show-ShutdownCountdown {
             }
         })
         $timer.Start()
+        $snow = Start-SnowScene
         return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)
     } finally {
+        Stop-SnowScene -Handle $snow
         $timer.Dispose()
         $form.Dispose()
     }
